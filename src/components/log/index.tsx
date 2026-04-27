@@ -1,0 +1,124 @@
+/**
+ * Log View Component
+ * Chronological timeline of all border crossings
+ */
+
+import { useState } from 'react'
+import { Card, Button } from '../ui'
+import { TravelEntry } from '../../types/travel'
+import { formatTimestampForDisplay, formatMinutes } from '../../utils/timeCalc'
+import { getLocationDisplayName } from '../../utils/locations'
+import { useTravel } from '../../context/TravelContext'
+
+interface LogViewProps {
+  entries: TravelEntry[]
+}
+
+/**
+ * Chronological list of all entries
+ */
+export function LogView({ entries }: LogViewProps) {
+  const { deleteEntryById } = useTravel()
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+
+  const sortedEntries = [...entries].sort(
+    (a, b) =>
+      new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  )
+
+  const handleDelete = async (id: string) => {
+    if (!confirm('Are you sure you want to delete this entry?')) {
+      return
+    }
+
+    setDeletingId(id)
+    try {
+      await deleteEntryById(id)
+    } catch (err) {
+      console.error('Failed to delete entry:', err)
+      alert('Failed to delete entry')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  if (sortedEntries.length === 0) {
+    return (
+      <Card className="text-center text-gray-500">
+        <p>No entries yet. Log your first border crossing!</p>
+      </Card>
+    )
+  }
+
+  return (
+    <Card>
+      <h3 className="text-2xl font-bold text-gray-900 mb-4">Journey Log</h3>
+      <div className="space-y-0">
+        {sortedEntries.map((entry, index) => {
+          const nextEntry = sortedEntries[index - 1] // Next in time (since sorted descending)
+          let durationDisplay = ''
+
+          // Calculate duration from this entry to the next one
+          if (nextEntry) {
+            const durationMs =
+              new Date(nextEntry.timestamp).getTime() -
+              new Date(entry.timestamp).getTime()
+            const durationMinutes = Math.floor(durationMs / (1000 * 60))
+            durationDisplay = formatMinutes(durationMinutes)
+          }
+
+          const isManualAdjustment = entry.type === 'ManualAdjustment'
+
+          return (
+            <div
+              key={entry.id}
+              className="border-b py-4 last:border-b-0 hover:bg-gray-50 transition-colors px-4 -mx-4"
+            >
+              <div className="flex justify-between items-start mb-2">
+                <div className="flex-1">
+                  <div className="flex items-center gap-2 mb-1">
+                    <p className="font-semibold text-gray-900 text-lg">
+                      {getLocationDisplayName(entry.location)}
+                    </p>
+                    {isManualAdjustment && (
+                      <span className="bg-yellow-100 text-yellow-800 text-xs font-medium px-2 py-1 rounded">
+                        Manual
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm text-gray-600">
+                    {formatTimestampForDisplay(entry.timestamp)}
+                  </p>
+                  {entry.notes && (
+                    <p className="text-sm text-gray-500 mt-1 italic">
+                      "{entry.notes}"
+                    </p>
+                  )}
+                </div>
+
+                <div className="text-right ml-4">
+                  {durationDisplay && (
+                    <div className="bg-blue-50 rounded px-3 py-1 mb-2">
+                      <p className="text-sm font-semibold text-blue-700">
+                        {durationDisplay}
+                      </p>
+                      <p className="text-xs text-blue-600">spent here</p>
+                    </div>
+                  )}
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => handleDelete(entry.id)}
+                    disabled={deletingId === entry.id}
+                  >
+                    {deletingId === entry.id ? 'Deleting...' : 'Delete'}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </Card>
+  )
+}
