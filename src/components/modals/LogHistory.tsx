@@ -3,10 +3,11 @@
  * Allows retroactive entry of past border crossings or time adjustments
  */
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Modal, Select, Input } from '../ui'
-import { US_STATES } from '../../utils/locations'
+import { US_STATES, getCountriesByRegion, getCountryRegion } from '../../utils/locations'
 import { useTravel } from '../../context/TravelContext'
+import { useTravelLogic } from '../../hooks/useTravelLogic'
 
 interface LogHistoryModalProps {
   isOpen: boolean
@@ -14,18 +15,20 @@ interface LogHistoryModalProps {
   onSuccess: () => void
 }
 
-type EntryMode = 'specific-time' | 'pure-time'
+type EntryMode = 'specific-time' | 'forgotten-timestamp' | 'add-duration'
 
 export function LogHistoryModal({
   isOpen,
   onClose,
   onSuccess,
 }: LogHistoryModalProps) {
-  const { addManualAdjustment } = useTravel()
+  const { addManualAdjustment, entries } = useTravel()
+  const { currentLocation } = useTravelLogic(entries)
 
   // Form state
   const [mode, setMode] = useState<EntryMode>('specific-time')
-  const [selectedState, setSelectedState] = useState('')
+  const [locationType, setLocationType] = useState<'state' | 'country'>('state')
+  const [selectedLocation, setSelectedLocation] = useState('')
   const [notes, setNotes] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -42,16 +45,40 @@ export function LogHistoryModal({
   const [hoursOffset, setHoursOffset] = useState('')
   const [minutesOffset, setMinutesOffset] = useState('')
 
-  const stateOptions = US_STATES.map((state) => ({
-    value: state,
-    label: state,
-  }))
+  // Determine default location type based on current location
+  const defaultLocationType = currentLocation?.country === 'United States' ? 'state' : 'country'
+
+  // Set default location type when modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setLocationType(defaultLocationType)
+      setSelectedLocation('')
+      setNotes('')
+      setError('')
+      setMode('specific-time')
+      setDate(new Date().toISOString().split('T')[0])
+      setTime(new Date().toTimeString().split(' ')[0].slice(0, 5))
+      setHoursOffset('')
+      setMinutesOffset('')
+    }
+  }, [isOpen, defaultLocationType])
+
+  const locationOptions = locationType === 'state'
+    ? US_STATES.map((state) => ({ value: state, label: state }))
+    : getCountriesByRegion(currentLocation ? getCountryRegion(currentLocation.country) : undefined)
+
+  const handleLocationTypeChange = (type: 'state' | 'country') => {
+    setLocationType(type)
+    setSelectedLocation('')
+  }
 
   const handleSubmit = async () => {
     // Validation
-    if (!selectedState) {
-      setError('Please select a location')
-      return
+    if (mode === 'specific-time' || mode === 'forgotten-timestamp' || mode === 'add-duration') {
+      if (!selectedLocation) {
+        setError('Please select a location')
+        return
+      }
     }
 
     if (mode === 'specific-time') {
@@ -59,7 +86,7 @@ export function LogHistoryModal({
         setError('Please enter a date and time')
         return
       }
-    } else {
+    } else if (mode === 'forgotten-timestamp' || mode === 'add-duration') {
       if (!hoursOffset && !minutesOffset) {
         setError('Please enter hours or minutes')
         return
@@ -77,26 +104,51 @@ export function LogHistoryModal({
         const dateTimeStr = `${date}T${time}:00`
         const dateObj = new Date(dateTimeStr)
         timestamp = dateObj.toISOString()
-      } else {
-        // Calculate offset from now
+      } else if (mode === 'forgotten-timestamp') {
+        // Calculate offset from now (for recently forgotten timestamps)
         const now = new Date()
         const offsetMinutes =
           (parseInt(hoursOffset) || 0) * 60 + (parseInt(minutesOffset) || 0)
         now.setMinutes(now.getMinutes() - offsetMinutes)
         timestamp = now.toISOString()
+      } else {
+        // add-duration: add time to selected state
+        // For add-duration, use current time so it appears at bottom of log
+        if (mode === 'add-duration') {
+          timestamp = new Date().toISOString()
+        } else {
+          const now = new Date()
+          const offsetMinutes =
+            (parseInt(hoursOffset) || 0) * 60 + (parseInt(minutesOffset) || 0)
+          now.setMinutes(now.getMinutes() - offsetMinutes)
+          timestamp = now.toISOString()
+        }
       }
 
-      await addManualAdjustment(
-        timestamp,
-        {
-          country: 'United States',
-          state: selectedState,
-        },
-        notes || undefined
-      )
+      const location = locationType === 'state'
+        ? { country: 'United States', state: selectedLocation }
+        : { country: selectedLocation }
+
+      if (mode === 'add-duration') {
+        // For add-duration, add time to the selected state
+        const totalHours = parseInt(hoursOffset) || 0
+        const totalMinutes = parseInt(minutesOffset) || 0
+        
+        await addManualAdjustment(
+          timestamp,
+          location,
+          `Duration adjustment: Added ${totalHours} hours ${totalMinutes} minutes to ${selectedLocation}`
+        )
+      } else {
+        await addManualAdjustment(
+          timestamp,
+          location,
+          notes || undefined
+        )
+      }
 
       // Reset form
-      setSelectedState('')
+      setSelectedLocation('')
       setNotes('')
       setDate(new Date().toISOString().split('T')[0])
       setTime(new Date().toTimeString().split(' ')[0].slice(0, 5))
@@ -115,7 +167,7 @@ export function LogHistoryModal({
   }
 
   const handleClose = () => {
-    setSelectedState('')
+    setSelectedLocation('')
     setNotes('')
     setError('')
     setDate(new Date().toISOString().split('T')[0])
@@ -139,8 +191,8 @@ export function LogHistoryModal({
       <div className="space-y-4">
         {/* Mode Selector */}
         <div className="bg-gray-50 rounded-lg p-4 mb-4">
-          <p className="text-sm font-medium text-gray-700 mb-3">Entry Type</p>
-          <div className="flex gap-4">
+          <p className="text-sm font-medium text-gray-700 mb-3">What would you like to do?</p>
+          <div className="space-y-2">
             <label className="flex items-center cursor-pointer">
               <input
                 type="radio"
@@ -150,32 +202,71 @@ export function LogHistoryModal({
                 onChange={(e) => setMode(e.target.value as EntryMode)}
                 className="mr-2"
               />
-              <span className="text-sm text-gray-700">Specific Time</span>
+              <span className="text-sm text-gray-700">Log a Past Border Crossing</span>
             </label>
             <label className="flex items-center cursor-pointer">
               <input
                 type="radio"
                 name="mode"
-                value="pure-time"
-                checked={mode === 'pure-time'}
+                value="forgotten-timestamp"
+                checked={mode === 'forgotten-timestamp'}
                 onChange={(e) => setMode(e.target.value as EntryMode)}
                 className="mr-2"
               />
-              <span className="text-sm text-gray-700">Time Ago</span>
+              <span className="text-sm text-gray-700">Forgot to Log (Recently)</span>
+            </label>
+            <label className="flex items-center cursor-pointer">
+              <input
+                type="radio"
+                name="mode"
+                value="add-duration"
+                checked={mode === 'add-duration'}
+                onChange={(e) => setMode(e.target.value as EntryMode)}
+                className="mr-2"
+              />
+              <span className="text-sm text-gray-700">Add Time to Any State</span>
             </label>
           </div>
         </div>
 
-        {/* Location */}
-        <Select
-          label="Location"
-          options={stateOptions}
-          value={selectedState}
-          onChange={(e) => {
-            setSelectedState(e.target.value)
-            setError('')
-          }}
-        />
+        {/* Location - only for logging new events */}
+        {(mode === 'specific-time' || mode === 'forgotten-timestamp' || mode === 'add-duration') && (
+          <div className="space-y-3">
+            {/* Location Type Tabs */}
+            <div className="flex gap-2">
+              <button
+                onClick={() => handleLocationTypeChange('state')}
+                className={`flex-1 py-2 px-4 rounded-lg text-sm font-medium transition-colors ${
+                  locationType === 'state'
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}
+              >
+                US State
+              </button>
+              <button
+                onClick={() => handleLocationTypeChange('country')}
+                className={`flex-1 py-2 px-4 rounded-lg text-sm font-medium transition-colors ${
+                  locationType === 'country'
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                }`}
+              >
+                Country
+              </button>
+            </div>
+
+            <Select
+              label={mode === 'add-duration' ? `Select ${locationType === 'state' ? 'State' : 'Country'} to Add Time` : 'Location'}
+              options={locationOptions}
+              value={selectedLocation}
+              onChange={(e) => {
+                setSelectedLocation(e.target.value)
+                setError('')
+              }}
+            />
+          </div>
+        )}
 
         {/* Specific Time Mode */}
         {mode === 'specific-time' && (
@@ -195,11 +286,43 @@ export function LogHistoryModal({
           </>
         )}
 
-        {/* Pure Time Mode */}
-        {mode === 'pure-time' && (
+        {/* Forgotten Timestamp Mode */}
+        {mode === 'forgotten-timestamp' && (
           <div className="bg-blue-50 rounded-lg p-4">
-            <p className="text-sm text-blue-900 mb-3">
-              How long ago did you enter this state?
+            <p className="text-sm text-blue-900 font-medium mb-1">Recently Forgot to Log?</p>
+            <p className="text-xs text-blue-800 mb-3">
+              Use this if you entered a state but forgot to log it within the last day or two.
+            </p>
+            <div className="flex gap-2">
+              <Input
+                type="number"
+                label="Hours Ago"
+                placeholder="0"
+                min="0"
+                value={hoursOffset}
+                onChange={(e) => setHoursOffset(e.target.value)}
+                className="w-1/2"
+              />
+              <Input
+                type="number"
+                label="Minutes Ago"
+                placeholder="0"
+                min="0"
+                max="59"
+                value={minutesOffset}
+                onChange={(e) => setMinutesOffset(e.target.value)}
+                className="w-1/2"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Add Duration Mode */}
+        {mode === 'add-duration' && (
+          <div className="bg-green-50 rounded-lg p-4">
+            <p className="text-sm text-green-900 font-medium mb-1">Add Time to Any State</p>
+            <p className="text-xs text-green-800 mb-3">
+              Extend how long you've been in any state by adding hours and minutes to its duration.
             </p>
             <div className="flex gap-2">
               <Input
@@ -225,14 +348,16 @@ export function LogHistoryModal({
           </div>
         )}
 
-        {/* Notes */}
-        <Input
-          type="text"
-          label="Notes (optional)"
-          placeholder="e.g., Flew from LAX, drove I-15"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-        />
+        {/* Notes - only for logging new events */}
+        {(mode === 'specific-time' || mode === 'forgotten-timestamp') && (
+          <Input
+            type="text"
+            label="Notes (optional)"
+            placeholder="e.g., Flew from LAX, drove I-15"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+          />
+        )}
 
         {error && <p className="text-red-500 text-sm">{error}</p>}
 

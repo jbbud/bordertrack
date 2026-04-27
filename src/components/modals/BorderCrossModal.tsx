@@ -3,9 +3,9 @@
  * Modal for selecting new location when crossing border
  */
 
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Modal, Select } from '../ui'
-import { US_STATES } from '../../utils/locations'
+import { US_STATES, getCountriesByRegion, getCountryRegion } from '../../utils/locations'
 import { Location } from '../../types/travel'
 import { useTravel } from '../../context/TravelContext'
 
@@ -23,24 +23,47 @@ export function BorderCrossModal({
   onCrossConfirmed,
 }: BorderCrossModalProps) {
   const { addBorderCross } = useTravel()
-  const [selectedState, setSelectedState] = useState('')
+  const [selectedLocation, setSelectedLocation] = useState('')
+  const [locationType, setLocationType] = useState<'state' | 'country'>('state')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [showConfirmation, setShowConfirmation] = useState(false)
 
-  const stateOptions = US_STATES.map((state) => ({
-    value: state,
-    label: state,
-  }))
+  // Determine default location type based on current location
+  const defaultLocationType = currentLocation?.country === 'United States' ? 'state' : 'country'
+
+  // Set default location type when modal opens
+  useEffect(() => {
+    if (isOpen) {
+      setLocationType(defaultLocationType)
+      setSelectedLocation('')
+      setError('')
+      setShowConfirmation(false)
+    }
+  }, [isOpen, defaultLocationType])
+
+  const locationOptions = locationType === 'state'
+    ? US_STATES.map((state) => ({ value: state, label: state }))
+    : getCountriesByRegion(currentLocation ? getCountryRegion(currentLocation.country) : undefined)
+
+  const handleLocationTypeChange = (type: 'state' | 'country') => {
+    setLocationType(type)
+    setSelectedLocation('')
+    setError('')
+  }
 
   const handleNext = () => {
-    if (!selectedState) {
+    if (!selectedLocation) {
       setError('Please select a location')
       return
     }
 
     // Check if same location
-    if (currentLocation?.state === selectedState) {
+    const isSameLocation = locationType === 'state'
+      ? currentLocation?.state === selectedLocation
+      : currentLocation?.country === selectedLocation
+
+    if (isSameLocation) {
       setShowConfirmation(true)
     } else {
       handleSubmit()
@@ -52,16 +75,15 @@ export function BorderCrossModal({
     setError('')
 
     try {
-      await addBorderCross({
-        country: 'United States',
-        state: selectedState,
-      })
-      setSelectedState('')
-      setShowConfirmation(false)
-      onClose()
+      const location: Location = locationType === 'state'
+        ? { country: 'United States', state: selectedLocation }
+        : { country: selectedLocation }
+
+      await addBorderCross(location)
       onCrossConfirmed()
+      onClose()
     } catch (err) {
-      setError('Failed to log border crossing. Please try again.')
+      setError('Failed to log border crossing')
       console.error(err)
     } finally {
       setIsSubmitting(false)
@@ -69,7 +91,7 @@ export function BorderCrossModal({
   }
 
   const handleClose = () => {
-    setSelectedState('')
+    setSelectedLocation('')
     setError('')
     setShowConfirmation(false)
     onClose()
@@ -84,19 +106,43 @@ export function BorderCrossModal({
         confirmText="Next"
         onClose={handleClose}
         isConfirming={isSubmitting}
-        size="sm"
+        size="md"
       >
         <div className="space-y-4">
-          <p className="text-gray-600">
+          <p className="text-gray-600 mb-4">
             Where are you now?
           </p>
 
+          {/* Location Type Tabs */}
+          <div className="flex gap-2 mb-4">
+            <button
+              onClick={() => handleLocationTypeChange('state')}
+              className={`flex-1 py-2 px-4 rounded-lg text-sm font-medium transition-colors ${
+                locationType === 'state'
+                  ? 'bg-blue-500 text-white'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              US State
+            </button>
+            <button
+              onClick={() => handleLocationTypeChange('country')}
+              className={`flex-1 py-2 px-4 rounded-lg text-sm font-medium transition-colors ${
+                locationType === 'country'
+                  ? 'bg-blue-500 text-white'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              Country
+            </button>
+          </div>
+
           <Select
-            label="New Location"
-            options={stateOptions}
-            value={selectedState}
+            label={locationType === 'state' ? 'Select State' : 'Select Country'}
+            options={locationOptions}
+            value={selectedLocation}
             onChange={(e) => {
-              setSelectedState(e.target.value)
+              setSelectedLocation(e.target.value)
               setError('')
             }}
           />
@@ -117,7 +163,7 @@ export function BorderCrossModal({
         onClose={() => setShowConfirmation(false)}
       >
         <p className="text-gray-600">
-          You are already in <span className="font-semibold">{selectedState}</span>. 
+          You are already in <span className="font-semibold">{selectedLocation}</span>.
           Are you sure you want to log a new entry?
         </p>
       </Modal>

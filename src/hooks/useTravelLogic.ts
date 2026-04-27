@@ -23,18 +23,48 @@ interface UseTravelLogicResult {
  * @returns Object containing computed values and statistics
  */
 export function useTravelLogic(entries: TravelEntry[]): UseTravelLogicResult {
-  // Determine current location (from most recent entry)
+  // Determine current location (from most recent BorderCross entry or ManualAdjustment that's not a duration adjustment)
   const currentLocation = useMemo(() => {
     if (entries.length === 0) return null
-    const lastEntry = entries[entries.length - 1]
-    return lastEntry.location
+
+    // Sort entries by timestamp descending (most recent first)
+    const sortedEntries = [...entries].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    )
+
+    // Find the most recent entry that's either a BorderCross or a ManualAdjustment that's not a duration adjustment
+    for (const entry of sortedEntries) {
+      if (entry.type === 'BorderCross') {
+        return entry.location
+      }
+      if (entry.type === 'ManualAdjustment' && !entry.notes?.includes('Duration adjustment')) {
+        return entry.location
+      }
+    }
+
+    return null
   }, [entries])
 
   // Calculate elapsed time in current location
   const currentLocationDurationMinutes = useMemo(() => {
     if (entries.length === 0) return 0
-    const lastEntry = entries[entries.length - 1]
-    return getElapsedMinutes(lastEntry.timestamp)
+
+    // Sort entries by timestamp descending (most recent first)
+    const sortedEntries = [...entries].sort(
+      (a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+    )
+
+    // Find the most recent entry that's either a BorderCross or a ManualAdjustment that's not a duration adjustment
+    let currentEntry = null
+    for (const entry of sortedEntries) {
+      if (entry.type === 'BorderCross' || (entry.type === 'ManualAdjustment' && !entry.notes?.includes('Duration adjustment'))) {
+        currentEntry = entry
+        break
+      }
+    }
+
+    if (!currentEntry) return 0
+    return getElapsedMinutes(currentEntry.timestamp)
   }, [entries])
 
   // Calculate aggregated stats per location
@@ -45,6 +75,11 @@ export function useTravelLogic(entries: TravelEntry[]): UseTravelLogicResult {
     for (let i = 0; i < entries.length - 1; i++) {
       const currentEntry = entries[i]
       const nextEntry = entries[i + 1]
+
+      // Skip duration adjustment entries in consecutive calculation
+      if (currentEntry.type === 'ManualAdjustment' && currentEntry.notes?.includes('Duration adjustment')) {
+        continue
+      }
 
       // Duration spent in current location (until next crossing)
       const durationMinutes = calculateDurationMinutes(
@@ -69,24 +104,57 @@ export function useTravelLogic(entries: TravelEntry[]): UseTravelLogicResult {
 
     // Add current location (time accumulated since last entry until now)
     if (entries.length > 0) {
-      const lastEntry = entries[entries.length - 1]
-      const locationKey = getLocationDisplayName(lastEntry.location)
-      const currentDuration = getElapsedMinutes(lastEntry.timestamp)
+      // Find the last non-duration-adjustment entry
+      let lastEntry = null
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (!(entries[i].type === 'ManualAdjustment' && entries[i].notes?.includes('Duration adjustment'))) {
+          lastEntry = entries[i]
+          break
+        }
+      }
 
-      if (statsMap.has(locationKey)) {
-        const stat = statsMap.get(locationKey)!
-        stat.totalMinutes += currentDuration
-        stat.count += 1
-      } else {
-        statsMap.set(locationKey, {
-          location: lastEntry.location,
-          totalMinutes: currentDuration,
-          count: 1,
-        })
+      if (lastEntry) {
+        const locationKey = getLocationDisplayName(lastEntry.location)
+        const currentDuration = getElapsedMinutes(lastEntry.timestamp)
+
+        if (statsMap.has(locationKey)) {
+          const stat = statsMap.get(locationKey)!
+          stat.totalMinutes += currentDuration
+          stat.count += 1
+        } else {
+          statsMap.set(locationKey, {
+            location: lastEntry.location,
+            totalMinutes: currentDuration,
+            count: 1,
+          })
+        }
       }
     }
+    for (const entry of entries) {
+      if (entry.type === 'ManualAdjustment' && entry.notes?.includes('Duration adjustment')) {
+        // Parse the duration from the notes: "Duration adjustment: Added X hours Y minutes to [state]"
+        const notesMatch = entry.notes.match(/Added (\d+) hours (\d+) minutes/)
+        if (notesMatch) {
+          const hours = parseInt(notesMatch[1]) || 0
+          const minutes = parseInt(notesMatch[2]) || 0
+          const adjustmentMinutes = hours * 60 + minutes
 
-    // Convert map to sorted array (descending by time spent)
+          const locationKey = getLocationDisplayName(entry.location)
+
+          if (statsMap.has(locationKey)) {
+            const stat = statsMap.get(locationKey)!
+            stat.totalMinutes += adjustmentMinutes
+            // Don't increment count for duration adjustments
+          } else {
+            statsMap.set(locationKey, {
+              location: entry.location,
+              totalMinutes: adjustmentMinutes,
+              count: 0, // Duration adjustments don't count as entries
+            })
+          }
+        }
+      }
+    }
     return Array.from(statsMap.values()).sort(
       (a, b) => b.totalMinutes - a.totalMinutes
     )

@@ -21,10 +21,17 @@ export function LogView({ entries }: LogViewProps) {
   const { deleteEntryById } = useTravel()
   const [deletingId, setDeletingId] = useState<string | null>(null)
 
-  const sortedEntries = [...entries].sort(
-    (a, b) =>
-      new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
-  )
+  const sortedEntries = [...entries].sort((a, b) => {
+    // Duration adjustments always go to the bottom (oldest)
+    const aIsDuration = a.type === 'ManualAdjustment' && a.notes?.includes('Duration adjustment')
+    const bIsDuration = b.type === 'ManualAdjustment' && b.notes?.includes('Duration adjustment')
+
+    if (aIsDuration && !bIsDuration) return 1 // a goes after b
+    if (!aIsDuration && bIsDuration) return -1 // a goes before b
+
+    // For non-duration entries, sort by timestamp descending (most recent first)
+    return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+  })
 
   const handleDelete = async (id: string) => {
     if (!confirm('Are you sure you want to delete this entry?')) {
@@ -58,13 +65,25 @@ export function LogView({ entries }: LogViewProps) {
           const nextEntry = sortedEntries[index - 1] // Next in time (since sorted descending)
           let durationDisplay = ''
 
-          // Calculate duration from this entry to the next one
-          if (nextEntry) {
-            const durationMs =
-              new Date(nextEntry.timestamp).getTime() -
-              new Date(entry.timestamp).getTime()
-            const durationMinutes = Math.floor(durationMs / (1000 * 60))
-            durationDisplay = formatMinutes(durationMinutes)
+          // Special handling for duration adjustment entries
+          if (entry.type === 'ManualAdjustment' && entry.notes?.includes('Duration adjustment')) {
+            // Parse the duration from the notes: "Duration adjustment: Added X hours Y minutes to [state]"
+            const notesMatch = entry.notes.match(/Added (\d+) hours (\d+) minutes/)
+            if (notesMatch) {
+              const hours = parseInt(notesMatch[1]) || 0
+              const minutes = parseInt(notesMatch[2]) || 0
+              const totalMinutes = hours * 60 + minutes
+              durationDisplay = formatMinutes(totalMinutes)
+            }
+          } else {
+            // Calculate duration from this entry to the next one
+            if (nextEntry) {
+              const durationMs =
+                new Date(nextEntry.timestamp).getTime() -
+                new Date(entry.timestamp).getTime()
+              const durationMinutes = Math.floor(durationMs / (1000 * 60))
+              durationDisplay = formatMinutes(durationMinutes)
+            }
           }
 
           const isManualAdjustment = entry.type === 'ManualAdjustment'

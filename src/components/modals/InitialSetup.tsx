@@ -5,8 +5,9 @@
 
 import { useState } from 'react'
 import { Modal, Select } from '../ui'
-import { US_STATES } from '../../utils/locations'
+import { US_STATES, getCountriesByRegion } from '../../utils/locations'
 import { useTravel } from '../../context/TravelContext'
+import { Location } from '../../types/travel'
 
 interface InitialSetupModalProps {
   isOpen: boolean
@@ -15,17 +16,22 @@ interface InitialSetupModalProps {
 
 export function InitialSetupModal({ isOpen, onComplete }: InitialSetupModalProps) {
   const { addBorderCross } = useTravel()
-  const [selectedState, setSelectedState] = useState('')
+  const [locationType, setLocationType] = useState<'state' | 'country'>('state')
+  const [selectedLocation, setSelectedLocation] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState('')
 
-  const stateOptions = US_STATES.map((state) => ({
-    value: state,
-    label: state,
-  }))
+  const locationOptions = locationType === 'state'
+    ? US_STATES.map((state) => ({ value: state, label: state }))
+    : getCountriesByRegion()
+
+  const handleLocationTypeChange = (type: 'state' | 'country') => {
+    setLocationType(type)
+    setSelectedLocation('')
+  }
 
   const handleSubmit = async () => {
-    if (!selectedState) {
+    if (!selectedLocation) {
       setError('Please select a location')
       return
     }
@@ -34,10 +40,11 @@ export function InitialSetupModal({ isOpen, onComplete }: InitialSetupModalProps
     setError('')
 
     try {
-      await addBorderCross({
-        country: 'United States',
-        state: selectedState,
-      })
+      const location: Location = locationType === 'state'
+        ? { country: 'United States', state: selectedLocation }
+        : { country: selectedLocation }
+
+      await addBorderCross(location)
       onComplete()
     } catch (err) {
       setError('Failed to set initial location. Please try again.')
@@ -55,7 +62,7 @@ export function InitialSetupModal({ isOpen, onComplete }: InitialSetupModalProps
       confirmText="Start Tracking"
       cancelText="Close"
       isConfirming={isSubmitting}
-      size="sm"
+      size="md"
       onClose={() => {
         // Disable close button - user must set initial location
       }}
@@ -65,12 +72,36 @@ export function InitialSetupModal({ isOpen, onComplete }: InitialSetupModalProps
           Let's get started! Where are you beginning your journey?
         </p>
 
+        {/* Location Type Tabs */}
+        <div className="flex gap-2 mb-4">
+          <button
+            onClick={() => handleLocationTypeChange('state')}
+            className={`flex-1 py-2 px-4 rounded-lg text-sm font-medium transition-colors ${
+              locationType === 'state'
+                ? 'bg-blue-500 text-white'
+                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+            }`}
+          >
+            US State
+          </button>
+          <button
+            onClick={() => handleLocationTypeChange('country')}
+            className={`flex-1 py-2 px-4 rounded-lg text-sm font-medium transition-colors ${
+              locationType === 'country'
+                ? 'bg-blue-500 text-white'
+                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+            }`}
+          >
+            Country
+          </button>
+        </div>
+
         <Select
           label="Current Location"
-          options={stateOptions}
-          value={selectedState}
+          options={locationOptions}
+          value={selectedLocation}
           onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-            setSelectedState(e.target.value)
+            setSelectedLocation(e.target.value)
             setError('')
           }}
         />
