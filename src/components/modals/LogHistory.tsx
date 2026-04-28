@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect } from 'react'
-import { Modal, Select, Input } from '../ui'
+import { Modal, SearchableSelect, Input } from '../ui'
 import { US_STATES, getCountriesByRegion, getCountryRegion } from '../../utils/locations'
 import { useTravel } from '../../context/TravelContext'
 import { useTravelLogic } from '../../hooks/useTravelLogic'
@@ -256,34 +256,37 @@ export function LogHistoryModal({
               </button>
             </div>
 
-            <Select
+            <SearchableSelect
               label={mode === 'add-duration' ? `Select ${locationType === 'state' ? 'State' : 'Country'} to Add Time` : 'Location'}
               options={locationOptions}
               value={selectedLocation}
-              onChange={(e) => {
-                setSelectedLocation(e.target.value)
+              onChange={(value) => {
+                setSelectedLocation(value)
                 setError('')
               }}
+              placeholder={`Type to search ${locationType === 'state' ? 'states' : 'countries'}...`}
             />
           </div>
         )}
 
         {/* Specific Time Mode */}
         {mode === 'specific-time' && (
-          <>
+          <div className="grid grid-cols-2 gap-3">
             <Input
               type="date"
               label="Date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
+              className="text-sm"
             />
             <Input
               type="time"
               label="Time"
               value={time}
               onChange={(e) => setTime(e.target.value)}
+              className="text-sm"
             />
-          </>
+          </div>
         )}
 
         {/* Forgotten Timestamp Mode */}
@@ -305,7 +308,7 @@ export function LogHistoryModal({
               />
               <Input
                 type="number"
-                label="Minutes Ago"
+                label="Mins Ago"
                 placeholder="0"
                 min="0"
                 max="59"

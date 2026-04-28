@@ -22,7 +22,6 @@ export function CurrentStateCard({
   elapsedMinutes,
 }: CurrentStateCardProps) {
   const [displayMinutes, setDisplayMinutes] = useState(elapsedMinutes)
-  const breakdown = minutesToBreakdown(displayMinutes)
 
   // Update timer every second
   useEffect(() => {
@@ -61,11 +60,8 @@ export function CurrentStateCard({
           Currently In
         </p>
         <h2 className="text-4xl font-bold text-blue-900 mb-4">{locationName}</h2>
-        <p className="text-5xl font-mono font-bold text-blue-700 mb-2">
+        <p className="text-3xl font-mono font-bold text-blue-700 mb-2">
           {formatTimer()}
-        </p>
-        <p className="text-gray-600 text-sm">
-          {breakdown.days}d {breakdown.hours}h {breakdown.minutes}m accumulated
         </p>
       </div>
     </Card>

@@ -4,7 +4,7 @@
  */
 
 import { useState } from 'react'
-import { Modal, Select } from '../ui'
+import { Modal, SearchableSelect } from '../ui'
 import { US_STATES, getCountriesByRegion } from '../../utils/locations'
 import { useTravel } from '../../context/TravelContext'
 import { Location } from '../../types/travel'
@@ -96,14 +96,15 @@ export function InitialSetupModal({ isOpen, onComplete }: InitialSetupModalProps
           </button>
         </div>
 
-        <Select
+        <SearchableSelect
           label="Current Location"
           options={locationOptions}
           value={selectedLocation}
-          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
-            setSelectedLocation(e.target.value)
+          onChange={(value) => {
+            setSelectedLocation(value)
             setError('')
           }}
+          placeholder="Type to search locations..."
         />
 
         {error && <p className="text-red-500 text-sm">{error}</p>}

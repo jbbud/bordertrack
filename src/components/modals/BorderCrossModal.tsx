@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect } from 'react'
-import { Modal, Select } from '../ui'
+import { Modal, SearchableSelect } from '../ui'
 import { US_STATES, getCountriesByRegion, getCountryRegion } from '../../utils/locations'
 import { Location } from '../../types/travel'
 import { useTravel } from '../../context/TravelContext'
@@ -137,14 +137,15 @@ export function BorderCrossModal({
             </button>
           </div>
 
-          <Select
+          <SearchableSelect
             label={locationType === 'state' ? 'Select State' : 'Select Country'}
             options={locationOptions}
             value={selectedLocation}
-            onChange={(e) => {
-              setSelectedLocation(e.target.value)
+            onChange={(value) => {
+              setSelectedLocation(value)
               setError('')
             }}
+            placeholder={`Type to search ${locationType === 'state' ? 'states' : 'countries'}...`}
           />
 
           {error && <p className="text-red-500 text-sm">{error}</p>}

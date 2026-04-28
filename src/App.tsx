@@ -32,52 +32,49 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
-      {/* Header */}
-      <header className="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          <div className="flex justify-between items-center">
-          <div>
-              <h1 className="text-3xl font-bold text-gray-900">BorderTrack</h1>
-              <p className="text-gray-600 mt-1">Privacy-first travel logger</p>
-            </div>
-            <div className="flex gap-3">
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => setShowLogHistoryModal(true)}
-                disabled={isLoading}
-              >
-                📝 Log History
-              </Button>
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => setShowExportImportModal(true)}
-                disabled={isLoading}
-              >
-                💾 Backup
-              </Button>
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={() => setShowBorderCrossModal(true)}
-                disabled={isLoading}
-              >
-                🚩 Border Cross
-              </Button>
-            </div>
+      {/* Top Action Bar - Mobile Optimized */}
+      <div className="sticky top-0 z-40 bg-white shadow-sm border-b border-gray-200">
+        <div className="flex items-center justify-between px-4 py-3 max-w-full">
+          <div className="flex gap-2 flex-1 justify-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowLogHistoryModal(true)}
+              disabled={isLoading}
+              className="text-xs px-2 py-1 flex-1"
+            >
+              📝 Log
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowExportImportModal(true)}
+              disabled={isLoading}
+              className="text-xs px-2 py-1 flex-1"
+            >
+              💾 Backup
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setShowBorderCrossModal(true)}
+              disabled={isLoading}
+              className="text-xs px-3 py-1 flex-1"
+            >
+              🚩 Cross
+            </Button>
           </div>
         </div>
-      </header>
+      </div>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+      {/* Main Content - Mobile Optimized */}
+      <main className="px-4 py-4 max-w-full overflow-hidden">
         {isLoading ? (
-          <div className="text-center py-12">
-            <p className="text-gray-600 text-lg">Loading your travel data...</p>
+          <div className="text-center py-8">
+            <p className="text-gray-600 text-base">Loading your travel data...</p>
           </div>
         ) : (
-          <>
+          <div className="space-y-4">
             {/* Current State Card */}
             <CurrentStateCard
               locationName={currentLocationName}
@@ -89,7 +86,7 @@ function AppContent() {
 
             {/* Log View */}
             <LogView entries={entries} />
-          </>
+          </div>
         )}
       </main>
 
