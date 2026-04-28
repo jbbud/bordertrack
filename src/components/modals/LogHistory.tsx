@@ -271,20 +271,20 @@ export function LogHistoryModal({
 
         {/* Specific Time Mode */}
         {mode === 'specific-time' && (
-          <div className="grid grid-cols-2 gap-3">
+          <div className="flex flex-col gap-3 min-w-0">
             <Input
               type="date"
               label="Date"
               value={date}
               onChange={(e) => setDate(e.target.value)}
-              className="text-sm"
+              className="w-full max-w-full text-sm min-w-0"
             />
             <Input
               type="time"
               label="Time"
               value={time}
               onChange={(e) => setTime(e.target.value)}
-              className="text-sm"
+              className="w-full max-w-full text-sm min-w-0"
             />
           </div>
         )}
@@ -296,7 +296,7 @@ export function LogHistoryModal({
             <p className="text-xs text-blue-800 mb-3">
               Use this if you entered a state but forgot to log it within the last day or two.
             </p>
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-3 sm:flex-row sm:gap-3">
               <Input
                 type="number"
                 label="Hours Ago"
@@ -304,7 +304,7 @@ export function LogHistoryModal({
                 min="0"
                 value={hoursOffset}
                 onChange={(e) => setHoursOffset(e.target.value)}
-                className="w-1/2"
+                className="w-full min-w-0 sm:flex-1"
               />
               <Input
                 type="number"
@@ -314,7 +314,7 @@ export function LogHistoryModal({
                 max="59"
                 value={minutesOffset}
                 onChange={(e) => setMinutesOffset(e.target.value)}
-                className="w-1/2"
+                className="w-full min-w-0 sm:flex-1"
               />
             </div>
           </div>
@@ -327,7 +327,7 @@ export function LogHistoryModal({
             <p className="text-xs text-green-800 mb-3">
               Extend how long you've been in any state by adding hours and minutes to its duration.
             </p>
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-3 sm:flex-row sm:gap-3">
               <Input
                 type="number"
                 label="Hours"
@@ -335,7 +335,7 @@ export function LogHistoryModal({
                 min="0"
                 value={hoursOffset}
                 onChange={(e) => setHoursOffset(e.target.value)}
-                className="w-1/2"
+                className="w-full min-w-0 sm:flex-1"
               />
               <Input
                 type="number"
@@ -345,7 +345,7 @@ export function LogHistoryModal({
                 max="59"
                 value={minutesOffset}
                 onChange={(e) => setMinutesOffset(e.target.value)}
-                className="w-1/2"
+                className="w-full min-w-0 sm:flex-1"
               />
             </div>
           </div>
