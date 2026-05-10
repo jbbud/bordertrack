@@ -26,10 +26,10 @@ export function OfflineIndicator() {
   }
 
   return (
-    <div className="fixed top-0 left-0 right-0 bg-yellow-50 border-b border-yellow-200 px-4 py-2 z-50 flex items-center justify-center">
+    <div className="bg-yellow-50 border-b border-yellow-200 px-4 py-2 flex items-center justify-center">
       <div className="flex items-center gap-2 text-yellow-800">
         <span className="inline-block w-2 h-2 bg-yellow-600 rounded-full animate-pulse"></span>
-        <span className="text-sm font-medium">You're offline - All data is saved locally</span>
+        <span className="text-sm font-medium">You're offline - all data is saved locally</span>
       </div>
     </div>
   )

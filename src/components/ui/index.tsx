@@ -88,15 +88,15 @@ export function Modal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className={`bg-white rounded-lg shadow-xl ${sizeStyles[size]} w-full mx-4`}>
-        <div className="border-b border-gray-200 px-6 py-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
+      <div className={`bg-white rounded-lg shadow-xl ${sizeStyles[size]} w-full mx-0 max-h-[calc(100vh-4rem)] flex flex-col overflow-hidden`}>
+        <div className="border-b border-gray-200 px-6 py-4 shrink-0">
           <h2 className="text-xl font-bold text-gray-900">{title}</h2>
         </div>
 
-        <div className="px-6 py-4">{children}</div>
+        <div className="px-6 py-4 overflow-y-auto">{children}</div>
 
-        <div className="border-t border-gray-200 px-6 py-4 flex gap-3 justify-end">
+        <div className="border-t border-gray-200 px-6 py-4 flex gap-3 justify-end shrink-0">
           <Button variant="secondary" onClick={onClose} disabled={isConfirming}>
             {cancelText}
           </Button>

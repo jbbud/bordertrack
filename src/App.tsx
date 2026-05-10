@@ -12,8 +12,12 @@ import { getLocationDisplayName } from './utils/locations'
 
 function AppContent() {
   const { entries, isLoading, hasExistingData } = useTravel()
-  const { currentLocation, currentLocationDurationMinutes, locationStats } =
-    useTravelLogic(entries)
+  const {
+    currentLocation,
+    currentLocationDurationMinutes,
+    stateStats,
+    countryStats,
+  } = useTravelLogic(entries)
 
   const [showInitialSetup, setShowInitialSetup] = useState(false)
   const [showBorderCrossModal, setShowBorderCrossModal] = useState(false)
@@ -31,7 +35,9 @@ function AppContent() {
     : null
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
+    <div className="flex min-h-screen flex-col bg-gradient-to-br from-blue-50 to-indigo-100">
+      <OfflineIndicator />
+
       {/* Top Action Bar - Mobile Optimized */}
       <div className="sticky top-0 z-40 bg-white shadow-sm border-b border-gray-200">
         <div className="flex items-center justify-between px-4 py-3 max-w-full">
@@ -68,7 +74,7 @@ function AppContent() {
       </div>
 
       {/* Main Content - Mobile Optimized */}
-      <main className="px-4 py-4 max-w-full overflow-hidden">
+      <main className="flex-1 px-4 py-4 max-w-full overflow-y-auto">
         {isLoading ? (
           <div className="text-center py-8">
             <p className="text-gray-600 text-base">Loading your travel data...</p>
@@ -82,15 +88,17 @@ function AppContent() {
             />
 
             {/* Stats */}
-            <StatsList stats={locationStats} />
+            <StatsList
+              currentLocation={currentLocation}
+              stateStats={stateStats}
+              countryStats={countryStats}
+            />
 
             {/* Log View */}
             <LogView entries={entries} />
           </div>
         )}
       </main>
-
-      <OfflineIndicator />
 
       {/* Modals */}
       <InitialSetupModal
