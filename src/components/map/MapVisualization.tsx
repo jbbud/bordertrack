@@ -85,7 +85,7 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
             const route: RouteData = {
               entry,
               metadata,
-              geometry: generateRouteGeometry(metadata)
+              geometry: await generateRouteGeometry(metadata)
             }
 
             // Filter by year if specified
@@ -114,8 +114,8 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
     loadRoutes()
   }, [selectedYear, reloadTrigger])
 
-  // Generate route geometry using Turf.js
-  const generateRouteGeometry = (metadata: MappingMetadata) => {
+  // Generate route geometry using Turf.js or OSRM
+  const generateRouteGeometry = async (metadata: MappingMetadata) => {
     try {
       const { coords } = metadata
 
@@ -126,8 +126,36 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
 
         const greatCircle = turf.greatCircle(origin, destination, { npoints: 100 })
         return greatCircle.geometry
+      } else if (metadata.travelMethod === 'DRIVE') {
+        // Use OSRM to get driving route geometry
+        try {
+          const response = await fetch(
+            `http://router.project-osrm.org/route/v1/driving/${coords.origin[1]},${coords.origin[0]};${coords.destination[1]},${coords.destination[0]}?overview=full&geometries=geojson`
+          )
+
+          if (response.ok) {
+            const data = await response.json()
+            if (data.routes && data.routes[0] && data.routes[0].geometry) {
+              return data.routes[0].geometry
+            }
+          }
+        } catch (error) {
+          console.warn('OSRM routing failed, falling back to straight line:', error)
+        }
+
+        // Fallback to straight line if OSRM fails
+        const line = turf.lineString([
+          [coords.origin[1], coords.origin[0]],
+          [coords.destination[1], coords.destination[0]]
+        ])
+        return line.geometry
+
+
+
+      
+      
       } else {
-        // For drives/other, create a simple straight line
+        // For other, create a simple straight line
         const line = turf.lineString([
           [coords.origin[1], coords.origin[0]],
           [coords.destination[1], coords.destination[0]]
@@ -348,7 +376,7 @@ function RouteLayer({ route, isVisible, isAnimated }: RouteLayerProps) {
   }, [coordinates, map])
 
   const routeColor = route.metadata.travelMethod === 'FLIGHT' ? '#3b82f6' : // Blue for flights
-                     route.metadata.travelMethod === 'DRIVE' ? '#10b981' :  // Green for drives
+                     route.metadata.travelMethod === 'DRIVE' ? '#ad3416' :  // Red for drives
                      '#f59e0b' // Amber for other
 
   return (
