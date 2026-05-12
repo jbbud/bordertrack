@@ -228,7 +228,7 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
         // Use OSRM to get driving route geometry
         try {
           const response = await fetch(
-            `http://router.project-osrm.org/route/v1/driving/${coords.origin[1]},${coords.origin[0]};${coords.destination[1]},${coords.destination[0]}?overview=full&geometries=geojson`
+            `https://router.project-osrm.org/route/v1/driving/${coords.origin[1]},${coords.origin[0]};${coords.destination[1]},${coords.destination[0]}?overview=full&geometries=geojson`
           )
 
           if (response.ok) {
