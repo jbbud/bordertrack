@@ -7,7 +7,7 @@ import { useState, useEffect, useRef } from 'react'
 import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet'
 import { Card, Button } from '../ui'
 import { TravelEntry, MappingMetadata } from '../../types/travel'
-import { getAllEntries, getAllMappingMetadata, deleteOrphanMappingMetadata, clearMappingMetadataForEntries } from '../../db/schema'
+import { getAllEntries, getAllMappingMetadata, deleteOrphanMappingMetadata, clearMappingMetadataForEntries, getYearMetadata } from '../../db/schema'
 import * as turf from '@turf/turf'
 import L from 'leaflet'
 import { isOvernightStay } from '../../utils/timeCalc'
@@ -28,6 +28,13 @@ interface RouteData {
   entry: TravelEntry
   metadata: MappingMetadata
   geometry?: any // GeoJSON geometry
+  isGapRoute?: boolean
+}
+
+const GAP_COORD_LEEWAY = 0.001
+
+const coordsAreClose = (a: [number, number], b: [number, number], tolerance = GAP_COORD_LEEWAY) => {
+  return Math.abs(a[0] - b[0]) <= tolerance && Math.abs(a[1] - b[1]) <= tolerance
 }
 
 export function MapVisualization({ selectedYear }: MapVisualizationProps) {
@@ -103,7 +110,38 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
         // Sort by timestamp for animation
         routeData.sort((a, b) => new Date(a.entry.timestamp).getTime() - new Date(b.entry.timestamp).getTime())
 
-        setRoutes(routeData)
+        // Insert a start-of-year route from the configured year starting location
+        const routeDataWithStart: RouteData[] = [...routeData]
+        if (selectedYear) {
+          const yearMeta = await getYearMetadata(selectedYear)
+          if (yearMeta?.startingCoords && routeDataWithStart.length > 0) {
+            const firstRoute = routeDataWithStart[0]
+            if (!coordsAreClose(yearMeta.startingCoords, firstRoute.metadata.coords.origin)) {
+              const startRoute = await createStartRoute(yearMeta.startingCoords, firstRoute)
+              if (startRoute.geometry) {
+                routeDataWithStart.unshift(startRoute)
+              }
+            }
+          }
+        }
+
+        // Insert synthetic gap routes for any mismatched consecutive origin/destination pairs
+        const routedWithGaps: RouteData[] = []
+        for (let i = 0; i < routeDataWithStart.length; i += 1) {
+          const current = routeDataWithStart[i]
+          if (i > 0) {
+            const previous = routeDataWithStart[i - 1]
+            if (!coordsAreClose(previous.metadata.coords.destination, current.metadata.coords.origin)) {
+              const gapRoute = await createGapRoute(previous, current)
+              if (gapRoute.geometry) {
+                routedWithGaps.push(gapRoute)
+              }
+            }
+          }
+          routedWithGaps.push(current)
+        }
+
+        setRoutes(routedWithGaps)
       } catch (error) {
         console.error('Failed to load routes:', error)
       } finally {
@@ -115,6 +153,66 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
   }, [selectedYear, reloadTrigger])
 
   // Generate route geometry using Turf.js or OSRM
+  const createStartRoute = async (startingCoords: [number, number], firstRoute: RouteData): Promise<RouteData> => {
+    const startEntry: TravelEntry = {
+      id: `start-${firstRoute.entry.id}`,
+      timestamp: firstRoute.entry.timestamp,
+      location: { country: 'Starting location', state: 'Year start' },
+      type: 'ManualAdjustment',
+      notes: 'Synthetic route from year start location to first route origin'
+    }
+
+    const startMetadata: MappingMetadata = {
+      entryId: startEntry.id,
+      travelMethod: 'DRIVE',
+      coords: {
+        origin: startingCoords,
+        destination: firstRoute.metadata.coords.origin
+      },
+      confidence: 'LOW',
+      source: 'DEFAULT_CENTROID',
+      lastUpdated: new Date().toISOString()
+    }
+
+    const geometry = await generateRouteGeometry(startMetadata)
+    return {
+      entry: startEntry,
+      metadata: startMetadata,
+      geometry,
+      isGapRoute: true
+    }
+  }
+
+  const createGapRoute = async (previous: RouteData, current: RouteData): Promise<RouteData> => {
+    const gapEntry: TravelEntry = {
+      id: `gap-${previous.entry.id}-${current.entry.id}`,
+      timestamp: current.entry.timestamp,
+      location: { country: 'Gap Route', state: 'Transition' },
+      type: 'ManualAdjustment',
+      notes: 'Synthetic route to bridge origin/destination mismatch'
+    }
+
+    const gapMetadata: MappingMetadata = {
+      entryId: gapEntry.id,
+      travelMethod: 'DRIVE',
+      coords: {
+        origin: previous.metadata.coords.destination,
+        destination: current.metadata.coords.origin
+      },
+      confidence: 'LOW',
+      source: 'DEFAULT_CENTROID',
+      lastUpdated: new Date().toISOString()
+    }
+
+    const geometry = await generateRouteGeometry(gapMetadata)
+    return {
+      entry: gapEntry,
+      metadata: gapMetadata,
+      geometry,
+      isGapRoute: true
+    }
+  }
+
   const generateRouteGeometry = async (metadata: MappingMetadata) => {
     try {
       const { coords } = metadata
@@ -155,7 +253,7 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
       
       
       } else {
-        // For other, create a simple straight line
+        // For other travel methods, create a simple straight line
         const line = turf.lineString([
           [coords.origin[1], coords.origin[0]],
           [coords.destination[1], coords.destination[0]]
@@ -287,8 +385,8 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
           <MapContainer
             center={[20, 0] as [number, number]} // Center of the world
             zoom={2}
-            style={{ height: '100%', width: '100%' }}
-            className="rounded-lg"
+            style={{ height: '100%', width: '100%', position: 'relative', zIndex: 0 }}
+            className="rounded-lg relative z-0"
           >
             <TileLayer
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
@@ -314,9 +412,10 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
           <h4 className="font-medium text-gray-900 mb-2">Routes Summary</h4>
           <div className="text-sm text-gray-600">
             <p>Total routes: {routes.length}</p>
-            <p>Flights: {routes.filter(r => r.metadata.travelMethod === 'FLIGHT').length}</p>
-            <p>Drives: {routes.filter(r => r.metadata.travelMethod === 'DRIVE').length}</p>
+            <p>Flights: {routes.filter(r => r.metadata.travelMethod === 'FLIGHT' && !r.isGapRoute).length}</p>
+            <p>Drives: {routes.filter(r => r.metadata.travelMethod === 'DRIVE' && !r.isGapRoute).length}</p>
             <p>Other: {routes.filter(r => r.metadata.travelMethod === 'OTHER').length}</p>
+            <p>Gap transitions: {routes.filter(r => r.isGapRoute).length}</p>
           </div>
 
           {/* Debug: Show route details */}
@@ -326,7 +425,7 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
               {routes.map((route, index) => (
                 <div key={route.entry.id} className="text-xs bg-gray-50 p-2 rounded">
                   <div className="font-medium">
-                    {index + 1}. {route.metadata.travelMethod} - {new Date(route.entry.timestamp).toLocaleDateString()}
+                    {index + 1}. {route.isGapRoute ? 'Drive gap' : route.metadata.travelMethod} - {new Date(route.entry.timestamp).toLocaleDateString()}
                   </div>
                   <div className="text-gray-500 break-words">
                     Entry ID: {route.entry.id}
@@ -375,7 +474,8 @@ function RouteLayer({ route, isVisible, isAnimated }: RouteLayerProps) {
     }
   }, [coordinates, map])
 
-  const routeColor = route.metadata.travelMethod === 'FLIGHT' ? '#3b82f6' : // Blue for flights
+  const routeColor = route.isGapRoute ? '#ad3416' : // Red for gap routes
+                     route.metadata.travelMethod === 'FLIGHT' ? '#3b82f6' : // Blue for flights
                      route.metadata.travelMethod === 'DRIVE' ? '#ad3416' :  // Red for drives
                      '#f59e0b' // Amber for other
 
@@ -386,8 +486,8 @@ function RouteLayer({ route, isVisible, isAnimated }: RouteLayerProps) {
         positions={coordinates}
         pathOptions={{
           color: routeColor,
-          weight: 3,
-          opacity: isAnimated ? 1 : 0.7
+          weight: route.isGapRoute ? 2 : 3,
+          opacity: route.isGapRoute ? 0.6 : (isAnimated ? 1 : 0.7),
         }}
       />
 
@@ -396,7 +496,7 @@ function RouteLayer({ route, isVisible, isAnimated }: RouteLayerProps) {
         <Popup>
           <div className="text-sm">
             <strong>Origin</strong><br />
-            {route.metadata.travelMethod === 'FLIGHT' ? 'Flight departure' : 'Starting point'}<br />
+            {route.isGapRoute ? 'Transition start' : route.metadata.travelMethod === 'FLIGHT' ? 'Flight departure' : 'Starting point'}<br />
             {coordinates[0][0].toFixed(4)}, {coordinates[0][1].toFixed(4)}
           </div>
         </Popup>
@@ -407,7 +507,7 @@ function RouteLayer({ route, isVisible, isAnimated }: RouteLayerProps) {
         <Popup>
           <div className="text-sm">
             <strong>Destination</strong><br />
-            {route.metadata.travelMethod === 'FLIGHT' ? 'Flight arrival' : 'Ending point'}<br />
+            {route.isGapRoute ? 'Transition end' : route.metadata.travelMethod === 'FLIGHT' ? 'Flight arrival' : 'Ending point'}<br />
             {coordinates[coordinates.length - 1][0].toFixed(4)}, {coordinates[coordinates.length - 1][1].toFixed(4)}
           </div>
         </Popup>
