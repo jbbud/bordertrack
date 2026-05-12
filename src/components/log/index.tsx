@@ -20,6 +20,7 @@ interface LogViewProps {
 export function LogView({ entries }: LogViewProps) {
   const { deleteEntryById } = useTravel()
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [showAll, setShowAll] = useState(false)
 
   const sortedEntries = [...entries].sort((a, b) => {
     // Duration adjustments always go to the bottom (oldest)
@@ -49,6 +50,10 @@ export function LogView({ entries }: LogViewProps) {
     }
   }
 
+  // Show only first 5 entries by default on mobile
+  const visibleEntries = showAll ? sortedEntries : sortedEntries.slice(0, 5)
+  const hasMoreEntries = sortedEntries.length > 5
+
   if (sortedEntries.length === 0) {
     return (
       <Card className="text-center text-gray-500">
@@ -59,9 +64,9 @@ export function LogView({ entries }: LogViewProps) {
 
   return (
     <Card>
-      <h3 className="text-2xl font-bold text-gray-900 mb-4">Journey Log</h3>
+      <h3 className="text-xl font-bold text-gray-900 mb-4">Journey Log</h3>
       <div className="space-y-0">
-        {sortedEntries.map((entry, index) => {
+        {visibleEntries.map((entry, index) => {
           const nextEntry = sortedEntries[index - 1] // Next in time (since sorted descending)
           let durationDisplay = ''
 
@@ -138,6 +143,18 @@ export function LogView({ entries }: LogViewProps) {
           )
         })}
       </div>
+      {hasMoreEntries && (
+        <div className="mt-4 pt-4 border-t border-gray-200 text-center">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowAll(!showAll)}
+            className="text-xs"
+          >
+            {showAll ? 'Show Less' : `Show All (${sortedEntries.length})`}
+          </Button>
+        </div>
+      )}
     </Card>
   )
 }

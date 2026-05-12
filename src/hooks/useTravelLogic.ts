@@ -13,6 +13,8 @@ interface UseTravelLogicResult {
   currentLocationDurationMinutes: number
   allEntries: TravelEntry[]
   locationStats: LocationStats[]
+  stateStats: LocationStats[]
+  countryStats: LocationStats[]
   totalEntries: number
   hasHistory: boolean
 }
@@ -160,11 +162,42 @@ export function useTravelLogic(entries: TravelEntry[]): UseTravelLogicResult {
     )
   }, [entries])
 
+  const stateStats = useMemo(() => {
+    return locationStats
+      .filter((stat) => stat.location.country === 'United States' && stat.location.state)
+      .sort((a, b) => b.totalMinutes - a.totalMinutes)
+  }, [locationStats])
+
+  const countryStats = useMemo(() => {
+    const countryMap = new Map<string, LocationStats>()
+
+    for (const stat of locationStats) {
+      const key = stat.location.country
+      const existing = countryMap.get(key)
+      if (existing) {
+        existing.totalMinutes += stat.totalMinutes
+        existing.count += stat.count
+      } else {
+        countryMap.set(key, {
+          location: { country: stat.location.country },
+          totalMinutes: stat.totalMinutes,
+          count: stat.count,
+        })
+      }
+    }
+
+    return Array.from(countryMap.values()).sort(
+      (a, b) => b.totalMinutes - a.totalMinutes
+    )
+  }, [locationStats])
+
   return {
     currentLocation,
     currentLocationDurationMinutes,
     allEntries: entries,
     locationStats,
+    stateStats,
+    countryStats,
     totalEntries: entries.length,
     hasHistory: entries.length > 0,
   }

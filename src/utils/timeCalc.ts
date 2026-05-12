@@ -3,7 +3,27 @@
  * Helper functions for converting, calculating, and formatting time durations
  */
 
-import { TimeBreakdown } from '../types/travel'
+import { TimeBreakdown, TravelEntry } from '../types/travel'
+
+/**
+ * Determine if a stay at a location was overnight (crosses midnight in local time)
+ * @param currentEntry - The entry representing arrival at this location
+ * @param nextEntry - The entry representing departure from this location (optional)
+ * @returns True if the stay crossed a midnight boundary in local time, false otherwise
+ */
+export function isOvernightStay(currentEntry: TravelEntry, nextEntry?: TravelEntry): boolean {
+  if (!nextEntry) return true // Assume overnight if no next entry
+  
+  const currDate = new Date(currentEntry.timestamp)
+  const nextDate = new Date(nextEntry.timestamp)
+  
+  // Get the local calendar date for each timestamp
+  const currDay = currDate.toLocaleDateString()
+  const nextDay = nextDate.toLocaleDateString()
+  
+  // If the dates are different, the user crossed midnight (overnight stay)
+  return currDay !== nextDay
+}
 
 /**
  * Convert minutes to a TimeBreakdown object
@@ -39,7 +59,12 @@ export function minutesToBreakdown(minutes: number): TimeBreakdown {
 export function formatTimeBreakdown(breakdown: TimeBreakdown): string {
   const parts: string[] = []
 
-  if (breakdown.days > 0) {
+  if (breakdown.days >= 730) { // Approximately 2 years (365.25 * 2)
+    const years = Math.floor(breakdown.days / 365.25)
+    const remainingDays = Math.floor(breakdown.days % 365.25)
+    parts.push(`${years}y`)
+    if (remainingDays > 0) parts.push(`${remainingDays}d`)
+  } else if (breakdown.days > 0) {
     parts.push(`${breakdown.days}d`)
   }
   if (breakdown.hours > 0) {

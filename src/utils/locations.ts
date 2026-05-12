@@ -61,6 +61,7 @@ export const US_STATES = [
   'Wisconsin',
   'Wyoming',
   'District of Columbia',
+  'Puerto Rico',
 ]
 
 /**
@@ -89,12 +90,18 @@ export const COUNTRIES = [
   'Bahamas',
   'Barbados',
   'Belize',
+  'Costa Rica',
   'Cuba',
   'Dominica',
   'Dominican Republic',
+  'El Salvador',
   'Grenada',
+  'Guatemala',
   'Haiti',
+  'Honduras',
   'Jamaica',
+  'Nicaragua',
+  'Panama',
   'Saint Kitts and Nevis',
   'Saint Lucia',
   'Saint Vincent and the Grenadines',
@@ -308,12 +315,18 @@ export const COUNTRY_REGIONS: { [country: string]: WorldRegion } = {
   'Bahamas': 'Caribbean',
   'Barbados': 'Caribbean',
   'Belize': 'Caribbean',
+  'Costa Rica': 'Caribbean',
   'Cuba': 'Caribbean',
   'Dominica': 'Caribbean',
   'Dominican Republic': 'Caribbean',
+  'El Salvador': 'Caribbean',
   'Grenada': 'Caribbean',
+  'Guatemala': 'Caribbean',
   'Haiti': 'Caribbean',
+  'Honduras': 'Caribbean',
   'Jamaica': 'Caribbean',
+  'Nicaragua': 'Caribbean',
+  'Panama': 'Caribbean',
   'Saint Kitts and Nevis': 'Caribbean',
   'Saint Lucia': 'Caribbean',
   'Saint Vincent and the Grenadines': 'Caribbean',
@@ -541,6 +554,7 @@ export const STATE_ABBREVIATIONS: { [key: string]: string } = {
   'Wisconsin': 'WI',
   'Wyoming': 'WY',
   'District of Columbia': 'DC',
+  'Puerto Rico': 'PR',
 }
 
 /**

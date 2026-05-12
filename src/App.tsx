@@ -8,13 +8,22 @@ import { LogHistoryModal } from './components/modals/LogHistory'
 import { ExportImportModal } from './components/modals/ExportImport'
 import { CurrentStateCard, StatsList } from './components/stats'
 import { LogView } from './components/log'
+import { MapPrepView } from './components/map/MapPrepView'
+import { MapGenerationView } from './components/map/MapGenerationView'
 import { getLocationDisplayName } from './utils/locations'
+
+type TabType = 'stats' | 'map-prep' | 'map-generation'
 
 function AppContent() {
   const { entries, isLoading, hasExistingData } = useTravel()
-  const { currentLocation, currentLocationDurationMinutes, locationStats } =
-    useTravelLogic(entries)
+  const {
+    currentLocation,
+    currentLocationDurationMinutes,
+    stateStats,
+    countryStats,
+  } = useTravelLogic(entries)
 
+  const [activeTab, setActiveTab] = useState<TabType>('stats')
   const [showInitialSetup, setShowInitialSetup] = useState(false)
   const [showBorderCrossModal, setShowBorderCrossModal] = useState(false)
   const [showLogHistoryModal, setShowLogHistoryModal] = useState(false)
@@ -31,69 +40,123 @@ function AppContent() {
     : null
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
-      {/* Header */}
-      <header className="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          <div className="flex justify-between items-center">
-          <div>
-              <h1 className="text-3xl font-bold text-gray-900">BorderTrack</h1>
-              <p className="text-gray-600 mt-1">Privacy-first travel logger</p>
-            </div>
-            <div className="flex gap-3">
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => setShowLogHistoryModal(true)}
-                disabled={isLoading}
-              >
-                📝 Log History
-              </Button>
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => setShowExportImportModal(true)}
-                disabled={isLoading}
-              >
-                💾 Backup
-              </Button>
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={() => setShowBorderCrossModal(true)}
-                disabled={isLoading}
-              >
-                🚩 Border Cross
-              </Button>
-            </div>
+    <div className="flex min-h-screen flex-col bg-gradient-to-br from-blue-50 to-indigo-100">
+      <OfflineIndicator />
+
+      {/* Top Action Bar - Mobile Optimized */}
+      <div className="sticky top-0 z-40 bg-white shadow-sm border-b border-gray-200">
+        <div className="flex items-center justify-between px-4 py-3 max-w-full">
+          <div className="flex gap-2 flex-1 justify-center">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowLogHistoryModal(true)}
+              disabled={isLoading}
+              className="text-xs px-2 py-1 flex-1"
+            >
+              📝 Log
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowExportImportModal(true)}
+              disabled={isLoading}
+              className="text-xs px-2 py-1 flex-1"
+            >
+              💾 Backup
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setShowBorderCrossModal(true)}
+              disabled={isLoading}
+              className="text-xs px-3 py-1 flex-1"
+            >
+              🚩 Cross
+            </Button>
           </div>
         </div>
-      </header>
+      </div>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+      {/* Main Content - Tab-based navigation */}
+      <main className="flex-1 px-4 py-4 max-w-full overflow-y-auto">
         {isLoading ? (
-          <div className="text-center py-12">
-            <p className="text-gray-600 text-lg">Loading your travel data...</p>
+          <div className="text-center py-8">
+            <p className="text-gray-600 text-base">Loading your travel data...</p>
           </div>
         ) : (
           <>
-            {/* Current State Card */}
-            <CurrentStateCard
-              locationName={currentLocationName}
-              elapsedMinutes={currentLocationDurationMinutes}
-            />
+            {activeTab === 'stats' && (
+              <div className="space-y-4">
+                {/* Current State Card */}
+                <CurrentStateCard
+                  locationName={currentLocationName}
+                  elapsedMinutes={currentLocationDurationMinutes}
+                />
 
-            {/* Stats */}
-            <StatsList stats={locationStats} />
+                {/* Stats */}
+                <StatsList
+                  currentLocation={currentLocation}
+                  stateStats={stateStats}
+                  countryStats={countryStats}
+                />
 
-            {/* Log View */}
-            <LogView entries={entries} />
+                {/* Log View */}
+                <LogView entries={entries} />
+              </div>
+            )}
+
+            {activeTab === 'map-prep' && (
+              <MapPrepView entries={entries} />
+            )}
+
+            {activeTab === 'map-generation' && (
+              <MapGenerationView />
+            )}
           </>
         )}
       </main>
 
-      <OfflineIndicator />
+      {/* Bottom Tab Navigation */}
+      <nav className="sticky bottom-0 z-40 bg-white border-t border-gray-200 shadow-lg">
+        <div className="flex items-center justify-around px-2 py-2 max-w-full">
+          <button
+            onClick={() => setActiveTab('stats')}
+            className={`flex flex-col items-center justify-center px-3 py-2 rounded-lg transition-colors flex-1 ${
+              activeTab === 'stats'
+                ? 'bg-blue-100 text-blue-700'
+                : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
+            }`}
+          >
+            <span className="text-lg">📊</span>
+            <span className="text-xs font-medium mt-1">Stats</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('map-prep')}
+            className={`flex flex-col items-center justify-center px-3 py-2 rounded-lg transition-colors flex-1 ${
+              activeTab === 'map-prep'
+                ? 'bg-blue-100 text-blue-700'
+                : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
+            }`}
+          >
+            <span className="text-lg">🗺️</span>
+            <span className="text-xs font-medium mt-1">Map Prep</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('map-generation')}
+            className={`flex flex-col items-center justify-center px-3 py-2 rounded-lg transition-colors flex-1 ${
+              activeTab === 'map-generation'
+                ? 'bg-blue-100 text-blue-700'
+                : 'text-gray-600 hover:text-gray-900 hover:bg-gray-50'
+            }`}
+          >
+            <span className="text-lg">🎬</span>
+            <span className="text-xs font-medium mt-1">Visualize</span>
+          </button>
+        </div>
+      </nav>
 
       {/* Modals */}
       <InitialSetupModal

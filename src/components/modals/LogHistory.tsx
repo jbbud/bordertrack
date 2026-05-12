@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect } from 'react'
-import { Modal, Select, Input } from '../ui'
+import { Modal, SearchableSelect, Input } from '../ui'
 import { US_STATES, getCountriesByRegion, getCountryRegion } from '../../utils/locations'
 import { useTravel } from '../../context/TravelContext'
 import { useTravelLogic } from '../../hooks/useTravelLogic'
@@ -256,34 +256,41 @@ export function LogHistoryModal({
               </button>
             </div>
 
-            <Select
-              label={mode === 'add-duration' ? `Select ${locationType === 'state' ? 'State' : 'Country'} to Add Time` : 'Location'}
+            <SearchableSelect
+              label={'Location'}
               options={locationOptions}
               value={selectedLocation}
-              onChange={(e) => {
-                setSelectedLocation(e.target.value)
+              onChange={(value) => {
+                setSelectedLocation(value)
                 setError('')
               }}
+              placeholder={`Type to search ${locationType === 'state' ? 'states' : 'countries'}...`}
             />
           </div>
         )}
 
         {/* Specific Time Mode */}
         {mode === 'specific-time' && (
-          <>
-            <Input
-              type="date"
-              label="Date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-            />
-            <Input
-              type="time"
-              label="Time"
-              value={time}
-              onChange={(e) => setTime(e.target.value)}
-            />
-          </>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-full overflow-x-hidden box-border">
+            <div className="w-full max-w-full min-w-0">
+              <Input
+                type="date"
+                label="Date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full box-border !min-w-0"
+              />
+            </div>
+            <div className="w-full max-w-full min-w-0">
+              <Input
+                type="time"
+                label="Time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                className="w-full box-border !min-w-0"
+              />
+            </div>
+          </div>
         )}
 
         {/* Forgotten Timestamp Mode */}
@@ -293,26 +300,30 @@ export function LogHistoryModal({
             <p className="text-xs text-blue-800 mb-3">
               Use this if you entered a state but forgot to log it within the last day or two.
             </p>
-            <div className="flex gap-2">
-              <Input
-                type="number"
-                label="Hours Ago"
-                placeholder="0"
-                min="0"
-                value={hoursOffset}
-                onChange={(e) => setHoursOffset(e.target.value)}
-                className="w-1/2"
-              />
-              <Input
-                type="number"
-                label="Minutes Ago"
-                placeholder="0"
-                min="0"
-                max="59"
-                value={minutesOffset}
-                onChange={(e) => setMinutesOffset(e.target.value)}
-                className="w-1/2"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+              <div className="min-w-0">
+                <Input
+                  type="number"
+                  label="Hours Ago"
+                  placeholder="0"
+                  min="0"
+                  value={hoursOffset}
+                  onChange={(e) => setHoursOffset(e.target.value)}
+                  className="w-full min-w-0"
+                />
+              </div>
+              <div className="min-w-0">
+                <Input
+                  type="number"
+                  label="Mins Ago"
+                  placeholder="0"
+                  min="0"
+                  max="59"
+                  value={minutesOffset}
+                  onChange={(e) => setMinutesOffset(e.target.value)}
+                  className="w-full min-w-0"
+                />
+              </div>
             </div>
           </div>
         )}
@@ -324,26 +335,30 @@ export function LogHistoryModal({
             <p className="text-xs text-green-800 mb-3">
               Extend how long you've been in any state by adding hours and minutes to its duration.
             </p>
-            <div className="flex gap-2">
-              <Input
-                type="number"
-                label="Hours"
-                placeholder="0"
-                min="0"
-                value={hoursOffset}
-                onChange={(e) => setHoursOffset(e.target.value)}
-                className="w-1/2"
-              />
-              <Input
-                type="number"
-                label="Minutes"
-                placeholder="0"
-                min="0"
-                max="59"
-                value={minutesOffset}
-                onChange={(e) => setMinutesOffset(e.target.value)}
-                className="w-1/2"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full">
+              <div className="min-w-0">
+                <Input
+                  type="number"
+                  label="Hours"
+                  placeholder="0"
+                  min="0"
+                  value={hoursOffset}
+                  onChange={(e) => setHoursOffset(e.target.value)}
+                  className="w-full min-w-0"
+                />
+              </div>
+              <div className="min-w-0">
+                <Input
+                  type="number"
+                  label="Minutes"
+                  placeholder="0"
+                  min="0"
+                  max="59"
+                  value={minutesOffset}
+                  onChange={(e) => setMinutesOffset(e.target.value)}
+                  className="w-full min-w-0"
+                />
+              </div>
             </div>
           </div>
         )}

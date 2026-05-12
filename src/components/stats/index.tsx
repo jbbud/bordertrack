@@ -5,8 +5,8 @@
 
 import { useState, useEffect } from 'react'
 import { Card } from '../ui'
-import { LocationStats } from '../../types/travel'
-import { formatMinutes, minutesToBreakdown } from '../../utils/timeCalc'
+import { Location, LocationStats } from '../../types/travel'
+import { formatMinutes } from '../../utils/timeCalc'
 import { getLocationDisplayName } from '../../utils/locations'
 
 interface CurrentStateCardProps {
@@ -22,28 +22,19 @@ export function CurrentStateCard({
   elapsedMinutes,
 }: CurrentStateCardProps) {
   const [displayMinutes, setDisplayMinutes] = useState(elapsedMinutes)
-  const breakdown = minutesToBreakdown(displayMinutes)
 
   // Update timer every second
   useEffect(() => {
     setDisplayMinutes(elapsedMinutes)
     const interval = setInterval(() => {
-      setDisplayMinutes((prev) => prev + 1 / 60) // Increment by 1 second worth of minutes
+      setDisplayMinutes((prev) => prev + 1 / 60)
     }, 1000)
 
     return () => clearInterval(interval)
   }, [elapsedMinutes])
 
   const formatTimer = (): string => {
-    const bd = minutesToBreakdown(displayMinutes)
-    const parts: string[] = []
-
-    if (bd.days > 0) parts.push(`${bd.days}d`)
-    if (bd.hours > 0) parts.push(`${bd.hours}h`)
-    if (bd.minutes > 0) parts.push(`${bd.minutes}m`)
-    parts.push(`${bd.seconds}s`)
-
-    return parts.join(' ')
+    return formatMinutes(displayMinutes)
   }
 
   if (!locationName) {
@@ -61,11 +52,8 @@ export function CurrentStateCard({
           Currently In
         </p>
         <h2 className="text-4xl font-bold text-blue-900 mb-4">{locationName}</h2>
-        <p className="text-5xl font-mono font-bold text-blue-700 mb-2">
+        <p className="text-3xl font-mono font-bold text-blue-700 mb-2">
           {formatTimer()}
-        </p>
-        <p className="text-gray-600 text-sm">
-          {breakdown.days}d {breakdown.hours}h {breakdown.minutes}m accumulated
         </p>
       </div>
     </Card>
@@ -73,62 +61,120 @@ export function CurrentStateCard({
 }
 
 interface StatsListProps {
-  stats: LocationStats[]
+  currentLocation: Location | null
+  stateStats: LocationStats[]
+  countryStats: LocationStats[]
 }
 
-/**
- * List of all locations sorted by time spent
- */
-export function StatsList({ stats }: StatsListProps) {
+function renderStatsRows(stats: LocationStats[]) {
   if (stats.length === 0) {
     return (
-      <Card className="text-center text-gray-500">
-        <p>No location data yet. Log your first border crossing to get started!</p>
-      </Card>
+      <div className="text-center text-gray-500 py-6">
+        <p>No data available for this view yet.</p>
+      </div>
     )
   }
 
-  // Calculate total time for percentage calculations
   const totalMinutes = stats.reduce((sum, stat) => sum + stat.totalMinutes, 0)
 
   return (
-    <Card>
-      <h3 className="text-2xl font-bold text-gray-900 mb-4">Time by Location</h3>
-      <div className="space-y-4">
-        {stats.map((stat) => {
-          const percentage =
-            totalMinutes > 0
-              ? ((stat.totalMinutes / totalMinutes) * 100).toFixed(1)
-              : '0'
+    <div className="space-y-4">
+      {stats.map((stat) => {
+        const percentage =
+          totalMinutes > 0
+            ? ((stat.totalMinutes / totalMinutes) * 100).toFixed(1)
+            : '0'
 
-          return (
-            <div key={getLocationDisplayName(stat.location)} className="border-b pb-3 last:border-b-0">
-              <div className="flex justify-between items-start mb-2">
-                <div>
-                  <p className="font-semibold text-gray-900">
-                    {getLocationDisplayName(stat.location)}
-                  </p>
-                  <p className="text-sm text-gray-500">
-                    {stat.count} {stat.count === 1 ? 'entry' : 'entries'}
-                  </p>
-                </div>
-                <div className="text-right">
-                  <p className="font-bold text-gray-900">
-                    {formatMinutes(stat.totalMinutes)}
-                  </p>
-                  <p className="text-sm text-gray-500">{percentage}%</p>
-                </div>
+        return (
+          <div key={getLocationDisplayName(stat.location)} className="border-b pb-3 last:border-b-0">
+            <div className="flex justify-between items-start mb-2 gap-4">
+              <div>
+                <p className="font-semibold text-gray-900">
+                  {getLocationDisplayName(stat.location)}
+                </p>
+                <p className="text-sm text-gray-500">
+                  {stat.count} {stat.count === 1 ? 'entry' : 'entries'}
+                </p>
               </div>
-              {/* Progress bar */}
-              <div className="w-full bg-gray-200 rounded-full h-2">
-                <div
-                  className="bg-blue-500 h-2 rounded-full transition-all duration-500"
-                  style={{ width: `${percentage}%` }}
-                />
+              <div className="text-right">
+                <p className="font-bold text-gray-900">
+                  {formatMinutes(stat.totalMinutes)}
+                </p>
+                <p className="text-sm text-gray-500">{percentage}%</p>
               </div>
             </div>
-          )
-        })}
+            <div className="w-full bg-gray-200 rounded-full h-2">
+              <div
+                className="bg-blue-500 h-2 rounded-full transition-all duration-500"
+                style={{ width: `${percentage}%` }}
+              />
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * Location statistics dashboard with swipeable tabs to switch between states and countries.
+ */
+export function StatsList({ currentLocation, stateStats, countryStats }: StatsListProps) {
+  const defaultTab = currentLocation?.country === 'United States' ? 'States' : 'Countries'
+  const [activeTab, setActiveTab] = useState<'States' | 'Countries'>(defaultTab)
+  const [touchStartX, setTouchStartX] = useState<number | null>(null)
+
+  useEffect(() => {
+    setActiveTab(currentLocation?.country === 'United States' ? 'States' : 'Countries')
+  }, [currentLocation])
+
+  const activeStats = activeTab === 'States' ? stateStats : countryStats
+  const displayTitle = activeTab === 'States' ? 'Time by State' : 'Time by Country'
+
+  const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
+    setTouchStartX(event.touches[0].clientX)
+  }
+
+  const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
+    if (touchStartX === null) return
+    const deltaX = event.changedTouches[0].clientX - touchStartX
+    if (Math.abs(deltaX) > 50) {
+      setActiveTab(deltaX > 0 ? 'States' : 'Countries')
+    }
+    setTouchStartX(null)
+  }
+
+  return (
+    <Card>
+      <div className="flex flex-col gap-4">
+        <div className="grid grid-cols-2 gap-2 rounded-full border border-gray-200 bg-gray-50 p-1">
+          {(['States', 'Countries'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setActiveTab(tab)}
+              className={`rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+                activeTab === tab
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-gray-600 hover:bg-white'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+
+        <div
+          className="space-y-4"
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-2xl font-bold text-gray-900">{displayTitle}</h3>
+            <p className="text-sm text-gray-500">Swipe to switch</p>
+          </div>
+          {renderStatsRows(activeStats)}
+        </div>
       </div>
     </Card>
   )
