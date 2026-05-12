@@ -6,7 +6,7 @@
 import { useState, useRef } from 'react'
 import { Modal, Button } from '../ui'
 import { useTravel } from '../../context/TravelContext'
-import { TravelEntry } from '../../types/travel'
+import { TravelEntry, MappingMetadata, YearMetadata } from '../../types/travel'
 
 interface ExportImportModalProps {
   isOpen: boolean
@@ -23,12 +23,22 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
   const handleExport = async () => {
     setIsExporting(true)
     try {
+      const { getAllMappingMetadata, getAllYearMetadata } = await import('../../db/schema')
+      const [mappingMetadata, yearMetadata] = await Promise.all([
+        getAllMappingMetadata(),
+        getAllYearMetadata()
+      ])
+
       const exportData = {
         version: '1.0',
         exportedAt: new Date().toISOString(),
         entries: entries,
+        mappingMetadata,
+        yearMetadata,
         metadata: {
           totalEntries: entries.length,
+          mappedEntries: mappingMetadata.length,
+          yearMetadataCount: yearMetadata.length,
           app: 'BorderTrack',
         },
       }
@@ -71,6 +81,14 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
         throw new Error('Invalid backup file format')
       }
 
+      const mappingMetadata: MappingMetadata[] = Array.isArray(importData.mappingMetadata)
+        ? importData.mappingMetadata
+        : []
+
+      const yearMetadata: YearMetadata[] = Array.isArray(importData.yearMetadata)
+        ? importData.yearMetadata
+        : []
+
       // Validate each entry
       const validEntries: TravelEntry[] = []
       for (const entry of importData.entries) {
@@ -92,7 +110,7 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
 
       // Confirm import
       const confirmed = window.confirm(
-        `Import ${validEntries.length} entries? This will replace all existing data.`
+        `Import ${validEntries.length} entries? This will replace all existing data, including map metadata.`
       )
 
       if (!confirmed) {
@@ -103,9 +121,23 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
       // Clear existing data and import new data
       const { db } = await import('../../db/schema')
       await db.entries.clear()
+      await db.mappingMetadata.clear()
+      await db.yearMetadata.clear()
 
       for (const entry of validEntries) {
         await db.entries.add(entry)
+      }
+
+      for (const metadata of mappingMetadata) {
+        if (metadata.entryId && metadata.travelMethod && metadata.coords) {
+          await db.mappingMetadata.put(metadata)
+        }
+      }
+
+      for (const yearMeta of yearMetadata) {
+        if (typeof yearMeta.year === 'number') {
+          await db.yearMetadata.put(yearMeta)
+        }
       }
 
       await refreshEntries()

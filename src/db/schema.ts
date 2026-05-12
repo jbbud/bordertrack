@@ -92,6 +92,13 @@ export async function getYearMetadata(year: number): Promise<YearMetadata | unde
 }
 
 /**
+ * Helper: Get all year metadata records
+ */
+export async function getAllYearMetadata(): Promise<YearMetadata[]> {
+  return db.yearMetadata.toArray();
+}
+
+/**
  * Helper: Save year metadata
  */
 export async function setYearMetadata(metadata: YearMetadata): Promise<void> {
