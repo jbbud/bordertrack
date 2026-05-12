@@ -6,7 +6,7 @@
 import { useState, useEffect } from 'react'
 import { Card } from '../ui'
 import { Location, LocationStats } from '../../types/travel'
-import { formatMinutes, minutesToBreakdown } from '../../utils/timeCalc'
+import { formatMinutes } from '../../utils/timeCalc'
 import { getLocationDisplayName } from '../../utils/locations'
 
 interface CurrentStateCardProps {
@@ -34,15 +34,7 @@ export function CurrentStateCard({
   }, [elapsedMinutes])
 
   const formatTimer = (): string => {
-    const bd = minutesToBreakdown(displayMinutes)
-    const parts: string[] = []
-
-    if (bd.days > 0) parts.push(`${bd.days}d`)
-    if (bd.hours > 0) parts.push(`${bd.hours}h`)
-    if (bd.minutes > 0) parts.push(`${bd.minutes}m`)
-    parts.push(`${bd.seconds}s`)
-
-    return parts.join(' ')
+    return formatMinutes(displayMinutes)
   }
 
   if (!locationName) {

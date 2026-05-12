@@ -59,3 +59,58 @@ export interface CurrentLocationContext {
   lastEntry: TravelEntry | null;
   elapsedMinutes: number; // Time since last entry in minutes (updates in real-time)
 }
+
+/**
+ * Travel method for mapping visualization
+ */
+export type TravelMethod = 'FLIGHT' | 'DRIVE' | 'OTHER';
+
+/**
+ * Mapping metadata for visualization
+ * Extends travel entries with geographical coordinates and route information
+ */
+export interface MappingMetadata {
+  entryId: string; // Maps back to the TravelEntry.id
+  travelMethod: TravelMethod;
+  coords: {
+    origin: [number, number]; // [latitude, longitude]
+    destination: [number, number]; // [latitude, longitude]
+  };
+  homebaseCoords?: [number, number]; // Coordinates for a selected homebase location
+  pathGeometry?: string; // GeoJSON string of the route (saved after API fetch)
+  label?: string; // e.g., "Flight UA123" or "I-95 Roadtrip"
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW'; // Data quality indicator
+  source: 'USER_INPUT' | 'DEFAULT_CENTROID' | 'LEGACY_SEED'; // How this data was obtained
+  lastUpdated: string; // ISO timestamp of last modification
+  // Temporary storage for UI state (not persisted long-term)
+  addressInputs?: {
+    origin: string;
+    destination: string;
+    homebase: string;
+  };
+}
+
+/**
+ * Legacy totals for opening balance workflow
+ * Allows bulk import of historical travel data without individual entries
+ */
+export interface LegacyTotals {
+  id: string; // UUID
+  location: Location;
+  totalDays: number; // Total days spent in this location historically
+  startDate?: string; // ISO date when they first arrived (optional)
+  endDate?: string; // ISO date when they last left (optional)
+  notes?: string; // Context about this legacy period
+  createdAt: string; // ISO timestamp when this was added
+}
+
+/**
+ * Year metadata for per-year configuration
+ * Stores year-specific settings like starting location
+ */
+export interface YearMetadata {
+  year: number; // Primary key: the year
+  startingLocationInput: string; // User's input text for starting location
+  startingCoords?: [number, number]; // Geocoded coordinates for starting location
+  updatedAt: string; // ISO timestamp of last update
+}

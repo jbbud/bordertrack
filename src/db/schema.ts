@@ -4,7 +4,7 @@
  */
 
 import Dexie, { Table } from "dexie";
-import { TravelEntry } from "../types/travel";
+import { TravelEntry, MappingMetadata, LegacyTotals, YearMetadata } from "../types/travel";
 
 /**
  * TravelDatabase extends Dexie to define our schema
@@ -12,9 +12,14 @@ import { TravelEntry } from "../types/travel";
  */
 export class TravelDatabase extends Dexie {
   entries!: Table<TravelEntry>;
+  mappingMetadata!: Table<MappingMetadata>;
+  legacyTotals!: Table<LegacyTotals>;
+  yearMetadata!: Table<YearMetadata>;
 
   constructor() {
     super("BorderTrackDB");
+
+    // Version 1: Original schema with entries table
     this.version(1).stores({
       /**
        * Index configuration:
@@ -23,6 +28,45 @@ export class TravelDatabase extends Dexie {
        * - type: indexed for filtering BorderCross vs ManualAdjustment entries
        */
       entries: "id, timestamp, type",
+    });
+
+    // Version 2: Add mapping metadata and legacy totals tables
+    this.version(2).stores({
+      // Keep existing entries table
+      entries: "id, timestamp, type",
+
+      /**
+       * Mapping metadata for visualization
+       * - Primary key: entryId (references TravelEntry.id)
+       * - travelMethod: indexed for filtering by transport type
+       * - confidence: indexed for data quality filtering
+       * - source: indexed for data origin tracking
+       */
+      mappingMetadata: "entryId, travelMethod, confidence, source",
+
+      /**
+       * Legacy totals for opening balance workflow
+       * - Primary key: id (auto-indexed)
+       * - location: compound index for country+state queries
+       * - createdAt: indexed for chronological sorting
+       */
+      legacyTotals: "id, [location.country+location.state], createdAt",
+
+      /**
+       * Year metadata for per-year configuration
+       * - Primary key: year
+       * - updatedAt: indexed for tracking modifications
+       */
+      yearMetadata: "year, updatedAt",
+    });
+
+    // Migration logic for version 2
+    this.version(2).upgrade(async (_tx) => {
+      console.log("Migrating BorderTrackDB to version 2...");
+
+      // The new tables will be created automatically by Dexie
+      // No data migration needed for empty tables
+      // Existing entries remain unchanged
     });
   }
 }
@@ -38,6 +82,34 @@ export const db = new TravelDatabase();
  */
 export async function getAllEntries(): Promise<TravelEntry[]> {
   return db.entries.orderBy("timestamp").toArray();
+}
+
+/**
+ * Helper: Get or create year metadata
+ */
+export async function getYearMetadata(year: number): Promise<YearMetadata | undefined> {
+  return db.yearMetadata.get(year);
+}
+
+/**
+ * Helper: Get all year metadata records
+ */
+export async function getAllYearMetadata(): Promise<YearMetadata[]> {
+  return db.yearMetadata.toArray();
+}
+
+/**
+ * Helper: Save year metadata
+ */
+export async function setYearMetadata(metadata: YearMetadata): Promise<void> {
+  return db.yearMetadata.put(metadata);
+}
+
+/**
+ * Helper: Delete year metadata for a specific year
+ */
+export async function deleteYearMetadata(year: number): Promise<void> {
+  return db.yearMetadata.delete(year);
 }
 
 /**
@@ -94,4 +166,122 @@ export async function getEntriesByDateRange(
  */
 export async function countEntries(): Promise<number> {
   return db.entries.count();
+}
+
+/**
+ * Mapping Metadata Helpers
+ */
+
+/**
+ * Get mapping metadata for a specific entry
+ */
+export async function getMappingMetadata(entryId: string): Promise<MappingMetadata | undefined> {
+  return db.mappingMetadata.get(entryId);
+}
+
+/**
+ * Set or update mapping metadata for an entry
+ */
+export async function setMappingMetadata(metadata: MappingMetadata): Promise<void> {
+  return db.mappingMetadata.put(metadata);
+}
+
+/**
+ * Delete mapping metadata for an entry
+ */
+export async function deleteMappingMetadata(entryId: string): Promise<void> {
+  return db.mappingMetadata.delete(entryId);
+}
+
+/**
+ * Get all mapping metadata with optional filtering
+ */
+export async function getAllMappingMetadata(): Promise<MappingMetadata[]> {
+  return db.mappingMetadata.toArray();
+}
+
+/**
+ * Helper: Clear mapping metadata for a list of entry IDs
+ */
+export async function clearMappingMetadataForEntries(entryIds: string[]): Promise<void> {
+  if (!entryIds.length) return;
+  return db.transaction('rw', db.mappingMetadata, async () => {
+    await db.mappingMetadata.where('entryId').anyOf(entryIds).delete();
+  });
+}
+
+/**
+ * Helper: Remove mapping metadata entries that do not belong to any current travel entry
+ */
+export async function deleteOrphanMappingMetadata(existingEntryIds: string[]): Promise<void> {
+  return db.transaction('rw', db.mappingMetadata, async () => {
+    if (existingEntryIds.length === 0) {
+      await db.mappingMetadata.clear();
+    } else {
+      await db.mappingMetadata.where('entryId').noneOf(existingEntryIds).delete();
+    }
+  });
+}
+
+/**
+ * Get mapping metadata by travel method
+ */
+export async function getMappingMetadataByMethod(method: string): Promise<MappingMetadata[]> {
+  return db.mappingMetadata.where('travelMethod').equals(method).toArray();
+}
+
+/**
+ * Get mapping metadata by confidence level
+ */
+export async function getMappingMetadataByConfidence(confidence: string): Promise<MappingMetadata[]> {
+  return db.mappingMetadata.where('confidence').equals(confidence).toArray();
+}
+
+/**
+ * Legacy Totals Helpers
+ */
+
+/**
+ * Get all legacy totals
+ */
+export async function getAllLegacyTotals(): Promise<LegacyTotals[]> {
+  return db.legacyTotals.orderBy('createdAt').toArray();
+}
+
+/**
+ * Add a new legacy total
+ */
+export async function addLegacyTotal(total: LegacyTotals): Promise<string> {
+  return db.legacyTotals.add(total);
+}
+
+/**
+ * Update an existing legacy total
+ */
+export async function updateLegacyTotal(total: LegacyTotals): Promise<void> {
+  return db.legacyTotals.put(total);
+}
+
+/**
+ * Delete a legacy total by ID
+ */
+export async function deleteLegacyTotal(id: string): Promise<void> {
+  return db.legacyTotals.delete(id);
+}
+
+/**
+ * Get legacy totals for a specific location
+ */
+export async function getLegacyTotalsByLocation(country: string, state?: string): Promise<LegacyTotals[]> {
+  if (state) {
+    return db.legacyTotals.where('[location.country+location.state]').equals([country, state]).toArray();
+  }
+  return db.legacyTotals.where('location.country').equals(country).toArray();
+}
+
+/**
+ * Clear all legacy totals (use with caution!)
+ */
+export async function clearAllLegacyTotals(): Promise<void> {
+  return db.legacyTotals.clear();
 }

@@ -61,6 +61,7 @@ export const US_STATES = [
   'Wisconsin',
   'Wyoming',
   'District of Columbia',
+  'Puerto Rico',
 ]
 
 /**
@@ -553,6 +554,7 @@ export const STATE_ABBREVIATIONS: { [key: string]: string } = {
   'Wisconsin': 'WI',
   'Wyoming': 'WY',
   'District of Columbia': 'DC',
+  'Puerto Rico': 'PR',
 }
 
 /**
