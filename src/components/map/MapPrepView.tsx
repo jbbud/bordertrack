@@ -3,7 +3,7 @@
  * Review and enrich travel entries with mapping metadata
  */
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { Card, Button, Input, Modal } from '../ui'
 import { TravelEntry, MappingMetadata, TravelMethod } from '../../types/travel'
 import { getMappingMetadata, setMappingMetadata, getYearMetadata, setYearMetadata, clearMappingMetadataForEntries, deleteYearMetadata } from '../../db/schema'
@@ -11,6 +11,7 @@ import { getLocationDisplayName } from '../../utils/locations'
 import { formatTimestampForDisplay } from '../../utils/timeCalc'
 import { isOvernightStay } from '../../utils/timeCalc'
 import { geocodeLocation } from '../../utils/geocoding'
+import { coordsAreClose, getAvailableTravelYears, getMappableTravelEntries, isUsableCoord } from '../../utils/routeSegments'
 
 interface MapPrepViewProps {
   entries: TravelEntry[]
@@ -31,25 +32,21 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
   const [showResetConfirmation, setShowResetConfirmation] = useState(false)
 
   // Get available years from entries
-  const availableYears = Array.from(
-    new Set(entries.map(entry => new Date(entry.timestamp).getFullYear()))
-  ).sort((a, b) => b - a) // Most recent first
+  const availableYears = useMemo(() => getAvailableTravelYears(entries), [entries])
+
+  useEffect(() => {
+    if (availableYears.length > 0 && !availableYears.includes(selectedYear)) {
+      setSelectedYear(availableYears[0])
+    }
+  }, [availableYears, selectedYear])
 
   // Filter entries by selected year and exclude duration adjustments
-  const yearEntries = entries
-    .filter(entry => {
+  const yearEntries = useMemo(() => (
+    getMappableTravelEntries(entries).filter(entry => {
       const entryYear = new Date(entry.timestamp).getFullYear()
-      if (entryYear !== selectedYear) return false
-
-      // Exclude duration adjustment entries from map prep
-      if (entry.type === 'ManualAdjustment' && entry.notes?.includes('Duration adjustment')) {
-        return false
-      }
-
-      return true
+      return entryYear === selectedYear
     })
-    .slice()
-    .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+  ), [entries, selectedYear])
 
   // Load metadata for entries and year configuration
   useEffect(() => {
@@ -86,7 +83,7 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
     } else {
       setEntriesWithMetadata([])
     }
-  }, [selectedYear, entries])
+  }, [selectedYear, yearEntries])
 
   const handleTravelMethodChange = async (entryId: string, travelMethod: TravelMethod) => {
     try {
@@ -452,14 +449,16 @@ interface EntryEnrichmentCardProps {
 
 function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, onCoordsChange, onGeocode, onHomebaseGeocode, geocodingInProgress, onAddressInputsChange }: EntryEnrichmentCardProps) {
   const locationName = getLocationDisplayName(entry.location)
+  const previousEntry = index > 0 ? allEntries[index - 1] : undefined
+  const previousLocationName = previousEntry ? getLocationDisplayName(previousEntry.location) : 'Year start'
   const timestamp = formatTimestampForDisplay(entry.timestamp)
 
   return (
     <Card className="p-4">
       <div className="flex justify-between items-start mb-3">
         <div>
-          <h4 className="font-medium text-gray-900">{locationName}</h4>
-          <p className="text-sm text-gray-600">{timestamp}</p>
+          <h4 className="font-medium text-gray-900">{previousLocationName} to {locationName}</h4>
+          <p className="text-sm text-gray-600">Arrival: {timestamp}</p>
         </div>
         <div className={`px-2 py-1 rounded text-xs ${
           entry.metadata?.confidence === 'HIGH' ? 'bg-green-100 text-green-800' :
@@ -509,7 +508,7 @@ function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, o
           addressInputs={entry.metadata.addressInputs}
           onAddressInputsChange={onAddressInputsChange}
           currentEntry={entry}
-          previousEntry={index > 0 ? allEntries[index - 1] : undefined}
+          previousEntry={previousEntry}
           nextEntry={index < allEntries.length - 1 ? allEntries[index + 1] : undefined}
           allEntries={allEntries}
           index={index}
@@ -552,28 +551,68 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
   const [showDriveThroughDestination, setShowDriveThroughDestination] = useState(false)
   const initializedRef = useRef(false)
 
+  const getInternalAnchorCoords = (entryIndex: number): [number, number] | undefined => {
+    const entry = allEntries[entryIndex]
+    const metadata = entry?.metadata
+    if (!entry) return undefined
+
+    if (isUsableCoord(metadata?.homebaseCoords)) {
+      return metadata.homebaseCoords
+    }
+
+    const nextEntryForAnchor = allEntries[entryIndex + 1]
+    const nextMetadata = nextEntryForAnchor?.metadata
+    if (
+      nextEntryForAnchor &&
+      !isOvernightStay(entry, nextEntryForAnchor) &&
+      nextMetadata?.travelMethod === 'FLIGHT' &&
+      isUsableCoord(nextMetadata.coords.origin)
+    ) {
+      return nextMetadata.coords.origin
+    }
+
+    if (metadata?.travelMethod === 'FLIGHT' && isUsableCoord(metadata.coords.destination)) {
+      return metadata.coords.destination
+    }
+
+    return undefined
+  }
+
   const findPreviousHomebaseCoords = (): [number, number] | undefined => {
     for (let i = index - 1; i >= 0; i -= 1) {
-      const metadata = allEntries[i].metadata
-      if (metadata?.homebaseCoords) {
-        return metadata.homebaseCoords
+      const anchorCoords = getInternalAnchorCoords(i)
+      if (anchorCoords) {
+        return anchorCoords
       }
     }
     return undefined
   }
 
   const findPreviousFlightArrivalCoords = (): [number, number] | undefined => {
-    if (previousEntry?.metadata?.travelMethod === 'FLIGHT') {
+    if (
+      previousEntry?.metadata?.travelMethod === 'FLIGHT' &&
+      isUsableCoord(previousEntry.metadata.coords.destination)
+    ) {
       return previousEntry.metadata.coords.destination
+    }
+    return undefined
+  }
+
+  const findNextFlightOriginCoords = (): [number, number] | undefined => {
+    if (
+      nextEntry?.metadata?.travelMethod === 'FLIGHT' &&
+      isUsableCoord(nextEntry.metadata.coords.origin)
+    ) {
+      return nextEntry.metadata.coords.origin
     }
     return undefined
   }
 
   const findNextHomebaseCoords = (): [number, number] | undefined => {
     for (let i = index + 1; i < allEntries.length; i += 1) {
-      const metadata = allEntries[i].metadata
-      if (metadata?.homebaseCoords) {
-        return metadata.homebaseCoords
+      const anchorCoords = getInternalAnchorCoords(i)
+      if (anchorCoords) {
+        return anchorCoords
       }
     }
     return undefined
@@ -616,20 +655,24 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
   useEffect(() => {
     if (travelMethod !== 'DRIVE') return
 
-    // Only auto-fill for true drive-through states (no overnight AND next entry not a flight)
+    // Only auto-fill same-day pass-throughs and same-day drives to/from airports.
     const isOvernight = isOvernightStay(currentEntry, nextEntry)
-    if (isOvernight || nextEntry?.metadata?.travelMethod === 'FLIGHT') return
+    if (isOvernight) return
 
     const previousArrivalCoords = findPreviousFlightArrivalCoords()
+    const nextDepartureAirportCoords = findNextFlightOriginCoords()
     const previousHomebaseCoords = findPreviousHomebaseCoords()
-    const destinationHomebaseCoords = currentEntry.metadata?.homebaseCoords || findNextHomebaseCoords()
+    const destinationHomebaseCoords =
+      currentEntry.metadata?.homebaseCoords ||
+      nextDepartureAirportCoords ||
+      findNextHomebaseCoords()
 
     const originAutoFillCoords = previousArrivalCoords || previousHomebaseCoords
 
     if (
       originAutoFillCoords &&
       !localAddressInputs.origin &&
-      isCoordsEmpty(coords.origin)
+      (isCoordsEmpty(coords.origin) || !coordsAreClose(coords.origin, originAutoFillCoords))
     ) {
       onCoordsChange(entryId, 'origin', originAutoFillCoords)
     }
@@ -637,7 +680,7 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
     if (
       destinationHomebaseCoords &&
       !localAddressInputs.destination &&
-      isCoordsEmpty(coords.destination)
+      (isCoordsEmpty(coords.destination) || !coordsAreClose(coords.destination, destinationHomebaseCoords))
     ) {
       onCoordsChange(entryId, 'destination', destinationHomebaseCoords)
     }

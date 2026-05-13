@@ -65,12 +65,25 @@ export interface CurrentLocationContext {
  */
 export type TravelMethod = 'FLIGHT' | 'DRIVE' | 'OTHER';
 
+export type RouteSegmentQuality = 'PREPPED' | 'PARTIAL' | 'ROUGH';
+
+export type RouteSegmentClassification =
+  | 'OVERNIGHT_STAY'
+  | 'ERRAND_STOP'
+  | 'DRIVE_THROUGH'
+  | 'SAME_DAY_STOP'
+  | 'TERMINAL_STAY';
+
+export type RouteGeometryMode = 'GREAT_CIRCLE' | 'DRIVING' | 'STRAIGHT';
+
+export type RouteSegmentKind = 'TRAVEL' | 'GAP';
+
 /**
  * Mapping metadata for visualization
  * Extends travel entries with geographical coordinates and route information
  */
 export interface MappingMetadata {
-  entryId: string; // Maps back to the TravelEntry.id
+  entryId: string; // Maps back to the TravelEntry.id that ends this route segment
   travelMethod: TravelMethod;
   coords: {
     origin: [number, number]; // [latitude, longitude]
@@ -88,6 +101,34 @@ export interface MappingMetadata {
     destination: string;
     homebase: string;
   };
+}
+
+/**
+ * Derived route segment
+ * Represents the trip from the previous logged location into a specific entry.
+ * MappingMetadata can upgrade the default centroid route for the segment ending
+ * at toEntry.id without changing the underlying travel log.
+ */
+export interface RouteSegment {
+  id: string;
+  kind: RouteSegmentKind;
+  fromEntry?: TravelEntry;
+  toEntry: TravelEntry;
+  metadata?: MappingMetadata;
+  fromLocation: Location;
+  toLocation: Location;
+  fromLabel: string;
+  toLabel: string;
+  travelMethod: TravelMethod;
+  coords: {
+    origin: [number, number];
+    destination: [number, number];
+  };
+  quality: RouteSegmentQuality;
+  classification: RouteSegmentClassification;
+  geometryMode: RouteGeometryMode;
+  warnings: string[];
+  startsFromYearStart: boolean;
 }
 
 /**
