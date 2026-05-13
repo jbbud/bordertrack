@@ -5,24 +5,37 @@
 
 import { TimeBreakdown, TravelEntry } from '../types/travel'
 
+const OVERNIGHT_MINUTES_AFTER_MIDNIGHT = 4 * 60
+
 /**
- * Determine if a stay at a location was overnight (crosses midnight in local time)
+ * Determine if a stay at a location was overnight.
+ * A stay must cross local midnight and continue long enough after midnight to
+ * avoid treating late-night return trips as true overnight stays.
  * @param currentEntry - The entry representing arrival at this location
  * @param nextEntry - The entry representing departure from this location (optional)
- * @returns True if the stay crossed a midnight boundary in local time, false otherwise
+ * @returns True if the stay crossed midnight and lasted at least four hours after midnight
  */
 export function isOvernightStay(currentEntry: TravelEntry, nextEntry?: TravelEntry): boolean {
   if (!nextEntry) return true // Assume overnight if no next entry
   
   const currDate = new Date(currentEntry.timestamp)
   const nextDate = new Date(nextEntry.timestamp)
+  if (nextDate.getTime() <= currDate.getTime()) return false
   
   // Get the local calendar date for each timestamp
   const currDay = currDate.toLocaleDateString()
   const nextDay = nextDate.toLocaleDateString()
   
-  // If the dates are different, the user crossed midnight (overnight stay)
-  return currDay !== nextDay
+  if (currDay === nextDay) return false
+
+  const firstMidnightAfterArrival = new Date(currDate)
+  firstMidnightAfterArrival.setHours(24, 0, 0, 0)
+
+  const minutesAfterMidnight = Math.floor(
+    (nextDate.getTime() - firstMidnightAfterArrival.getTime()) / (1000 * 60)
+  )
+
+  return minutesAfterMidnight >= OVERNIGHT_MINUTES_AFTER_MIDNIGHT
 }
 
 /**

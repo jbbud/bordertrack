@@ -1,16 +1,21 @@
 /**
  * Map Visualization Component
- * Interactive world map with travel route visualization and animation
+ * Interactive world map with derived route segments and animation
  */
 
-import { useState, useEffect, useRef } from 'react'
-import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap } from 'react-leaflet'
+import { useEffect, useRef, useState } from 'react'
+import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet'
 import { Card, Button } from '../ui'
-import { TravelEntry, MappingMetadata } from '../../types/travel'
-import { getAllEntries, getAllMappingMetadata, deleteOrphanMappingMetadata, clearMappingMetadataForEntries, getYearMetadata } from '../../db/schema'
+import { RouteSegment, TravelEntry } from '../../types/travel'
+import {
+  clearMappingMetadataForEntries,
+  deleteOrphanMappingMetadata,
+  getAllMappingMetadata,
+  getYearMetadata,
+} from '../../db/schema'
+import { buildRouteSegments } from '../../utils/routeSegments'
 import * as turf from '@turf/turf'
 import L from 'leaflet'
-import { isOvernightStay } from '../../utils/timeCalc'
 
 // Fix for default markers in react-leaflet
 delete (L.Icon.Default.prototype as any)._getIconUrl
@@ -22,253 +27,84 @@ L.Icon.Default.mergeOptions({
 
 interface MapVisualizationProps {
   selectedYear?: number
+  entries: TravelEntry[]
 }
 
-interface RouteData {
-  entry: TravelEntry
-  metadata: MappingMetadata
-  geometry?: any // GeoJSON geometry
-  isGapRoute?: boolean
+interface RenderedRouteSegment extends RouteSegment {
+  geometry?: any
 }
 
-const GAP_COORD_LEEWAY = 0.001
-
-const coordsAreClose = (a: [number, number], b: [number, number], tolerance = GAP_COORD_LEEWAY) => {
-  return Math.abs(a[0] - b[0]) <= tolerance && Math.abs(a[1] - b[1]) <= tolerance
-}
-
-export function MapVisualization({ selectedYear }: MapVisualizationProps) {
-  const [routes, setRoutes] = useState<RouteData[]>([])
+export function MapVisualization({ selectedYear, entries }: MapVisualizationProps) {
+  const [routes, setRoutes] = useState<RenderedRouteSegment[]>([])
   const [loading, setLoading] = useState(false)
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentTimeIndex, setCurrentTimeIndex] = useState(0)
   const [reloadTrigger, setReloadTrigger] = useState(0)
-  const animationRef = useRef<NodeJS.Timeout>()
+  const animationRef = useRef<ReturnType<typeof setInterval>>()
 
-  // Load routes for the selected year
   useEffect(() => {
+    let cancelled = false
+
     const loadRoutes = async () => {
       setLoading(true)
       try {
-        const [allEntries, allMetadata] = await Promise.all([
-          getAllEntries(),
-          getAllMappingMetadata()
+        const validEntryIds = entries.map(entry => entry.id)
+        const [mappingMetadata, yearMetadata] = await Promise.all([
+          getAllMappingMetadata(),
+          selectedYear ? getYearMetadata(selectedYear) : Promise.resolve(undefined),
         ])
 
-        const entryMap = new Map(allEntries.map((entry) => [entry.id, entry]))
-        const metadataMap = new Map(allMetadata.map((metadata) => [metadata.entryId, metadata]))
-        const validEntryIds = allEntries.map((entry) => entry.id)
-
-        // Remove any stale mapping metadata that no longer belongs to the current log
         await deleteOrphanMappingMetadata(validEntryIds)
 
-        // Sort entries by timestamp to find next entries
-        const sortedEntries = [...allEntries].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
-        const nextEntryMap = new Map<string, TravelEntry>()
-        for (let i = 0; i < sortedEntries.length - 1; i++) {
-          nextEntryMap.set(sortedEntries[i].id, sortedEntries[i + 1])
+        const segments = buildRouteSegments({
+          entries,
+          metadata: mappingMetadata,
+          selectedYear,
+          yearMetadata,
+        })
+
+        const renderedRoutes = await Promise.all(
+          segments.map(async segment => ({
+            ...segment,
+            geometry: await generateRouteGeometry(segment),
+          }))
+        )
+
+        if (!cancelled) {
+          setRoutes(renderedRoutes.filter(route => route.geometry))
+          setCurrentTimeIndex(0)
+          setIsPlaying(false)
         }
-
-        const routeData: RouteData[] = []
-
-        for (const metadata of allMetadata) {
-          const entry = entryMap.get(metadata.entryId)
-          if (!entry) {
-            continue
-          }
-
-          // Skip true drive-through routes (DRIVE with no overnight stay and next entry not FLIGHT)
-          if (metadata.travelMethod === 'DRIVE') {
-            const nextEntry = nextEntryMap.get(entry.id)
-            const nextMetadata = nextEntry ? metadataMap.get(nextEntry.id) : undefined
-            const isOvernight = isOvernightStay(entry, nextEntry)
-            const nextIsFlight = nextMetadata?.travelMethod === 'FLIGHT'
-            if (!isOvernight && !nextIsFlight) {
-              continue // Skip this drive-through route
-            }
-          }
-
-          try {
-            const route: RouteData = {
-              entry,
-              metadata,
-              geometry: await generateRouteGeometry(metadata)
-            }
-
-            // Filter by year if specified
-            if (selectedYear) {
-              const entryYear = new Date(route.entry.timestamp).getFullYear()
-              if (entryYear !== selectedYear) continue
-            }
-
-            routeData.push(route)
-          } catch (error) {
-            console.error('Failed to load route for entry:', metadata.entryId, error)
-          }
-        }
-
-        // Sort by timestamp for animation
-        routeData.sort((a, b) => new Date(a.entry.timestamp).getTime() - new Date(b.entry.timestamp).getTime())
-
-        // Insert a start-of-year route from the configured year starting location
-        const routeDataWithStart: RouteData[] = [...routeData]
-        if (selectedYear) {
-          const yearMeta = await getYearMetadata(selectedYear)
-          if (yearMeta?.startingCoords && routeDataWithStart.length > 0) {
-            const firstRoute = routeDataWithStart[0]
-            if (!coordsAreClose(yearMeta.startingCoords, firstRoute.metadata.coords.origin)) {
-              const startRoute = await createStartRoute(yearMeta.startingCoords, firstRoute)
-              if (startRoute.geometry) {
-                routeDataWithStart.unshift(startRoute)
-              }
-            }
-          }
-        }
-
-        // Insert synthetic gap routes for any mismatched consecutive origin/destination pairs
-        const routedWithGaps: RouteData[] = []
-        for (let i = 0; i < routeDataWithStart.length; i += 1) {
-          const current = routeDataWithStart[i]
-          if (i > 0) {
-            const previous = routeDataWithStart[i - 1]
-            if (!coordsAreClose(previous.metadata.coords.destination, current.metadata.coords.origin)) {
-              const gapRoute = await createGapRoute(previous, current)
-              if (gapRoute.geometry) {
-                routedWithGaps.push(gapRoute)
-              }
-            }
-          }
-          routedWithGaps.push(current)
-        }
-
-        setRoutes(routedWithGaps)
       } catch (error) {
         console.error('Failed to load routes:', error)
       } finally {
-        setLoading(false)
+        if (!cancelled) {
+          setLoading(false)
+        }
       }
     }
 
     loadRoutes()
-  }, [selectedYear, reloadTrigger])
 
-  // Generate route geometry using Turf.js or OSRM
-  const createStartRoute = async (startingCoords: [number, number], firstRoute: RouteData): Promise<RouteData> => {
-    const startEntry: TravelEntry = {
-      id: `start-${firstRoute.entry.id}`,
-      timestamp: firstRoute.entry.timestamp,
-      location: { country: 'Starting location', state: 'Year start' },
-      type: 'ManualAdjustment',
-      notes: 'Synthetic route from year start location to first route origin'
+    return () => {
+      cancelled = true
     }
+  }, [entries, selectedYear, reloadTrigger])
 
-    const startMetadata: MappingMetadata = {
-      entryId: startEntry.id,
-      travelMethod: 'DRIVE',
-      coords: {
-        origin: startingCoords,
-        destination: firstRoute.metadata.coords.origin
-      },
-      confidence: 'LOW',
-      source: 'DEFAULT_CENTROID',
-      lastUpdated: new Date().toISOString()
-    }
-
-    const geometry = await generateRouteGeometry(startMetadata)
-    return {
-      entry: startEntry,
-      metadata: startMetadata,
-      geometry,
-      isGapRoute: true
-    }
-  }
-
-  const createGapRoute = async (previous: RouteData, current: RouteData): Promise<RouteData> => {
-    const gapEntry: TravelEntry = {
-      id: `gap-${previous.entry.id}-${current.entry.id}`,
-      timestamp: current.entry.timestamp,
-      location: { country: 'Gap Route', state: 'Transition' },
-      type: 'ManualAdjustment',
-      notes: 'Synthetic route to bridge origin/destination mismatch'
-    }
-
-    const gapMetadata: MappingMetadata = {
-      entryId: gapEntry.id,
-      travelMethod: 'DRIVE',
-      coords: {
-        origin: previous.metadata.coords.destination,
-        destination: current.metadata.coords.origin
-      },
-      confidence: 'LOW',
-      source: 'DEFAULT_CENTROID',
-      lastUpdated: new Date().toISOString()
-    }
-
-    const geometry = await generateRouteGeometry(gapMetadata)
-    return {
-      entry: gapEntry,
-      metadata: gapMetadata,
-      geometry,
-      isGapRoute: true
-    }
-  }
-
-  const generateRouteGeometry = async (metadata: MappingMetadata) => {
-    try {
-      const { coords } = metadata
-
-      if (metadata.travelMethod === 'FLIGHT') {
-        // Create a great circle route for flights
-        const origin = turf.point([coords.origin[1], coords.origin[0]]) // [lng, lat]
-        const destination = turf.point([coords.destination[1], coords.destination[0]])
-
-        const greatCircle = turf.greatCircle(origin, destination, { npoints: 100 })
-        return greatCircle.geometry
-      } else if (metadata.travelMethod === 'DRIVE') {
-        // Use OSRM to get driving route geometry
-        try {
-          const response = await fetch(
-            `https://router.project-osrm.org/route/v1/driving/${coords.origin[1]},${coords.origin[0]};${coords.destination[1]},${coords.destination[0]}?overview=full&geometries=geojson`
-          )
-
-          if (response.ok) {
-            const data = await response.json()
-            if (data.routes && data.routes[0] && data.routes[0].geometry) {
-              return data.routes[0].geometry
-            }
-          }
-        } catch (error) {
-          console.warn('OSRM routing failed, falling back to straight line:', error)
-        }
-
-        // Fallback to straight line if OSRM fails
-        const line = turf.lineString([
-          [coords.origin[1], coords.origin[0]],
-          [coords.destination[1], coords.destination[0]]
-        ])
-        return line.geometry
-
-
-
-      
-      
-      } else {
-        // For other travel methods, create a simple straight line
-        const line = turf.lineString([
-          [coords.origin[1], coords.origin[0]],
-          [coords.destination[1], coords.destination[0]]
-        ])
-        return line.geometry
+  useEffect(() => {
+    return () => {
+      if (animationRef.current) {
+        clearInterval(animationRef.current)
       }
-    } catch (error) {
-      console.error('Failed to generate route geometry:', error)
-      return null
     }
-  }
+  }, [])
 
-  // Animation controls
   const startAnimation = () => {
     if (routes.length === 0) return
+
+    if (animationRef.current) {
+      clearInterval(animationRef.current)
+    }
 
     setIsPlaying(true)
     setCurrentTimeIndex(0)
@@ -282,7 +118,7 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
         }
         return prev + 1
       })
-    }, 1000) // 1 second per route
+    }, 1000)
   }
 
   const stopAnimation = () => {
@@ -300,14 +136,13 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
   const handleClearSelectedYearMetadata = async () => {
     if (!selectedYear) return
     const confirmation = window.confirm(
-      `Clear mapping metadata for ${selectedYear}? This will remove route metadata for that year and reload the map.`
+      `Clear mapping metadata for ${selectedYear}? This will remove route prep for that year and reload the map.`
     )
     if (!confirmation) return
 
     try {
       setLoading(true)
-      const allEntries = await getAllEntries()
-      const selectedYearEntryIds = allEntries
+      const selectedYearEntryIds = entries
         .filter(entry => new Date(entry.timestamp).getFullYear() === selectedYear)
         .map(entry => entry.id)
 
@@ -321,7 +156,6 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
     }
   }
 
-  // Routes to display (all or up to current animation index)
   const displayRoutes = isPlaying ? routes.slice(0, currentTimeIndex + 1) : routes
 
   if (loading) {
@@ -334,27 +168,30 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
 
   return (
     <div className="space-y-4">
-      {/* Animation Controls */}
       <Card>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h3 className="text-lg font-semibold text-gray-900">Travel Animation</h3>
             <p className="text-sm text-gray-600">
-              {isPlaying ? `Playing: Route ${currentTimeIndex + 1} of ${routes.length}` : 'Ready to play'}
+              {routes.length === 0
+                ? 'No route segments for this year yet'
+                : isPlaying
+                  ? `Playing route ${currentTimeIndex + 1} of ${routes.length}`
+                  : `${routes.length} derived route segments ready`}
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {!isPlaying ? (
               <Button onClick={startAnimation} disabled={routes.length === 0}>
-                ▶️ Play
+                Play
               </Button>
             ) : (
               <Button onClick={stopAnimation} variant="secondary">
-                ⏸️ Pause
+                Pause
               </Button>
             )}
             <Button onClick={resetAnimation} variant="secondary">
-              🔄 Reset
+              Reset
             </Button>
             <Button
               onClick={() => {
@@ -366,24 +203,24 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
               variant="secondary"
               size="sm"
             >
-              🔄 Reload Routes
+              Reload
             </Button>
             <Button
               onClick={handleClearSelectedYearMetadata}
               variant="danger"
               size="sm"
+              disabled={!selectedYear}
             >
-              🧹 Clear Year Metadata
+              Clear Prep
             </Button>
           </div>
         </div>
       </Card>
 
-      {/* Map Container */}
       <Card className="p-0 overflow-hidden">
         <div className="h-96 w-full">
           <MapContainer
-            center={[20, 0] as [number, number]} // Center of the world
+            center={[20, 0] as [number, number]}
             zoom={2}
             style={{ height: '100%', width: '100%', position: 'relative', zIndex: 0 }}
             className="rounded-lg relative z-0"
@@ -393,58 +230,50 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             />
 
-            {/* Render Routes */}
-            {displayRoutes.map((route, index) => (
+            <FitMapToRoutes routes={displayRoutes} />
+
+            {displayRoutes.map(route => (
               <RouteLayer
-                key={route.entry.id}
+                key={route.id}
                 route={route}
-                isVisible={true}
-                isAnimated={isPlaying && index <= currentTimeIndex}
+                isAnimated={isPlaying}
               />
             ))}
           </MapContainer>
         </div>
       </Card>
 
-      {/* Route Summary */}
       {routes.length > 0 && (
         <Card>
-          <h4 className="font-medium text-gray-900 mb-2">Routes Summary</h4>
-          <div className="text-sm text-gray-600">
-            <p>Total routes: {routes.length}</p>
-            <p>Flights: {routes.filter(r => r.metadata.travelMethod === 'FLIGHT' && !r.isGapRoute).length}</p>
-            <p>Drives: {routes.filter(r => r.metadata.travelMethod === 'DRIVE' && !r.isGapRoute).length}</p>
-            <p>Other: {routes.filter(r => r.metadata.travelMethod === 'OTHER').length}</p>
-            <p>Gap transitions: {routes.filter(r => r.isGapRoute).length}</p>
+          <h4 className="font-medium text-gray-900 mb-2">Route Summary</h4>
+          <div className="grid grid-cols-2 gap-2 text-sm text-gray-600 sm:grid-cols-4">
+            <p>Total: {routes.length}</p>
+            <p>Prepped: {routes.filter(route => route.quality === 'PREPPED').length}</p>
+            <p>Rough: {routes.filter(route => route.quality === 'ROUGH').length}</p>
+            <p>Partial: {routes.filter(route => route.quality === 'PARTIAL').length}</p>
+            <p>Flights: {routes.filter(route => route.travelMethod === 'FLIGHT').length}</p>
+            <p>Drives: {routes.filter(route => route.travelMethod === 'DRIVE').length}</p>
+            <p>Connectors: {routes.filter(route => route.kind === 'GAP').length}</p>
+            <p>Errands: {routes.filter(route => route.classification === 'ERRAND_STOP').length}</p>
+            <p>Pass-throughs: {routes.filter(route => route.classification === 'DRIVE_THROUGH').length}</p>
           </div>
 
-          {/* Debug: Show route details */}
-          <div className="mt-4">
-            <h5 className="font-medium text-gray-900 mb-2">Route Details (Debug)</h5>
-            <div className="max-h-60 overflow-y-auto space-y-2">
-              {routes.map((route, index) => (
-                <div key={route.entry.id} className="text-xs bg-gray-50 p-2 rounded">
-                  <div className="font-medium">
-                    {index + 1}. {route.isGapRoute ? 'Drive gap' : route.metadata.travelMethod} - {new Date(route.entry.timestamp).toLocaleDateString()}
-                  </div>
-                  <div className="text-gray-500 break-words">
-                    Entry ID: {route.entry.id}
-                  </div>
-                  <div className="text-gray-500">
-                    Source: {route.metadata.source}
-                  </div>
-                  <div>
-                    Origin: {route.metadata.coords.origin[0].toFixed(4)}, {route.metadata.coords.origin[1].toFixed(4)}
-                  </div>
-                  <div>
-                    Dest: {route.metadata.coords.destination[0].toFixed(4)}, {route.metadata.coords.destination[1].toFixed(4)}
-                  </div>
-                  <div className="text-gray-500">
-                    {route.entry.location.state || route.entry.location.country}
-                  </div>
+          <div className="mt-4 max-h-72 space-y-2 overflow-y-auto">
+            {routes.map((route, index) => (
+              <div key={route.id} className="rounded border border-gray-200 bg-gray-50 p-2 text-xs">
+                <div className="font-medium text-gray-900">
+                  {index + 1}. {route.fromLabel} to {route.toLabel}
                 </div>
-              ))}
-            </div>
+                <div className="text-gray-600">
+                  {formatTravelMethod(route.travelMethod)} · {formatQuality(route.quality)} · {formatClassification(route.classification)}
+                </div>
+                {route.warnings.length > 0 && (
+                  <div className="mt-1 text-yellow-700">
+                    {route.warnings.join(' ')}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
         </Card>
       )}
@@ -452,66 +281,163 @@ export function MapVisualization({ selectedYear }: MapVisualizationProps) {
   )
 }
 
-// Component to render individual routes on the map
+async function generateRouteGeometry(segment: RouteSegment) {
+  const { coords } = segment
+
+  try {
+    if (segment.geometryMode === 'GREAT_CIRCLE') {
+      const origin = turf.point([coords.origin[1], coords.origin[0]])
+      const destination = turf.point([coords.destination[1], coords.destination[0]])
+      return turf.greatCircle(origin, destination, { npoints: 100 }).geometry
+    }
+
+    if (segment.geometryMode === 'DRIVING') {
+      try {
+        const response = await fetch(
+          `https://router.project-osrm.org/route/v1/driving/${coords.origin[1]},${coords.origin[0]};${coords.destination[1]},${coords.destination[0]}?overview=full&geometries=geojson`
+        )
+
+        if (response.ok) {
+          const data = await response.json()
+          if (data.routes?.[0]?.geometry) {
+            return data.routes[0].geometry
+          }
+        }
+      } catch (error) {
+        console.warn('OSRM routing failed, falling back to straight line:', error)
+      }
+    }
+
+    return turf.lineString([
+      [coords.origin[1], coords.origin[0]],
+      [coords.destination[1], coords.destination[0]],
+    ]).geometry
+  } catch (error) {
+    console.error('Failed to generate route geometry:', error)
+    return null
+  }
+}
+
+interface FitMapToRoutesProps {
+  routes: RenderedRouteSegment[]
+}
+
+function FitMapToRoutes({ routes }: FitMapToRoutesProps) {
+  const map = useMap()
+
+  useEffect(() => {
+    const coordinates = routes.flatMap(route => getLatLngCoordinates(route.geometry))
+    if (coordinates.length === 0) return
+
+    if (coordinates.length === 1) {
+      map.setView(coordinates[0], 6)
+      return
+    }
+
+    const bounds = L.latLngBounds(coordinates)
+    map.fitBounds(bounds, { padding: [20, 20] })
+  }, [routes, map])
+
+  return null
+}
+
 interface RouteLayerProps {
-  route: RouteData
-  isVisible: boolean
+  route: RenderedRouteSegment
   isAnimated: boolean
 }
 
-function RouteLayer({ route, isVisible, isAnimated }: RouteLayerProps) {
-  const map = useMap()
+function RouteLayer({ route, isAnimated }: RouteLayerProps) {
+  const coordinates = getLatLngCoordinates(route.geometry)
 
-  if (!isVisible || !route.geometry) return null
+  if (coordinates.length === 0) return null
 
-  const coordinates = route.geometry.coordinates.map((coord: [number, number]) => [coord[1], coord[0]]) // Convert to [lat, lng]
-
-  // Fit map to show all routes when they change
-  useEffect(() => {
-    if (coordinates.length > 0) {
-      const bounds = L.latLngBounds(coordinates)
-      map.fitBounds(bounds, { padding: [20, 20] })
-    }
-  }, [coordinates, map])
-
-  const routeColor = route.isGapRoute ? '#ad3416' : // Red for gap routes
-                     route.metadata.travelMethod === 'FLIGHT' ? '#3b82f6' : // Blue for flights
-                     route.metadata.travelMethod === 'DRIVE' ? '#ad3416' :  // Red for drives
-                     '#f59e0b' // Amber for other
+  const origin = coordinates[0]
+  const destination = coordinates[coordinates.length - 1]
+  const routeColor = getRouteColor(route)
 
   return (
     <>
-      {/* Route Line */}
       <Polyline
         positions={coordinates}
         pathOptions={{
           color: routeColor,
-          weight: route.isGapRoute ? 2 : 3,
-          opacity: route.isGapRoute ? 0.6 : (isAnimated ? 1 : 0.7),
+          weight: route.kind === 'GAP' ? 2 : route.quality === 'ROUGH' ? 2 : 3,
+          opacity: isAnimated ? 1 : route.quality === 'ROUGH' ? 0.55 : 0.75,
+          dashArray: route.kind === 'GAP' ? '3 6' : route.quality === 'ROUGH' ? '6 6' : route.quality === 'PARTIAL' ? '4 4' : undefined,
         }}
       />
 
-      {/* Origin Marker */}
-      <Marker position={coordinates[0]}>
+      <Marker position={origin}>
         <Popup>
           <div className="text-sm">
-            <strong>Origin</strong><br />
-            {route.isGapRoute ? 'Transition start' : route.metadata.travelMethod === 'FLIGHT' ? 'Flight departure' : 'Starting point'}<br />
-            {coordinates[0][0].toFixed(4)}, {coordinates[0][1].toFixed(4)}
+            <strong>{route.fromLabel}</strong><br />
+            Start of {route.toLabel} segment<br />
+            {origin[0].toFixed(4)}, {origin[1].toFixed(4)}
           </div>
         </Popup>
       </Marker>
 
-      {/* Destination Marker */}
-      <Marker position={coordinates[coordinates.length - 1]}>
+      <Marker position={destination}>
         <Popup>
           <div className="text-sm">
-            <strong>Destination</strong><br />
-            {route.isGapRoute ? 'Transition end' : route.metadata.travelMethod === 'FLIGHT' ? 'Flight arrival' : 'Ending point'}<br />
-            {coordinates[coordinates.length - 1][0].toFixed(4)}, {coordinates[coordinates.length - 1][1].toFixed(4)}
+            <strong>{route.toLabel}</strong><br />
+            {formatQuality(route.quality)} {formatTravelMethod(route.travelMethod).toLowerCase()} route<br />
+            {destination[0].toFixed(4)}, {destination[1].toFixed(4)}
           </div>
         </Popup>
       </Marker>
     </>
   )
+}
+
+function getLatLngCoordinates(geometry: any): [number, number][] {
+  if (!geometry) return []
+
+  if (geometry.type === 'LineString') {
+    return geometry.coordinates.map((coord: [number, number]) => [coord[1], coord[0]])
+  }
+
+  if (geometry.type === 'MultiLineString') {
+    return geometry.coordinates
+      .flat()
+      .map((coord: [number, number]) => [coord[1], coord[0]])
+  }
+
+  return []
+}
+
+function getRouteColor(route: RouteSegment): string {
+  if (route.kind === 'GAP') return '#ad3416'
+  if (route.quality === 'ROUGH') return '#6b7280'
+  if (route.quality === 'PARTIAL') return '#f59e0b'
+  if (route.travelMethod === 'FLIGHT') return '#2563eb'
+  if (route.travelMethod === 'DRIVE') return '#b91c1c'
+  return '#0f766e'
+}
+
+function formatTravelMethod(method: RouteSegment['travelMethod']): string {
+  if (method === 'FLIGHT') return 'Flight'
+  if (method === 'DRIVE') return 'Drive'
+  return 'Other'
+}
+
+function formatQuality(quality: RouteSegment['quality']): string {
+  if (quality === 'PREPPED') return 'Prepped'
+  if (quality === 'PARTIAL') return 'Partial'
+  return 'Rough'
+}
+
+function formatClassification(classification: RouteSegment['classification']): string {
+  switch (classification) {
+    case 'ERRAND_STOP':
+      return 'Errand stop'
+    case 'DRIVE_THROUGH':
+      return 'Pass-through'
+    case 'OVERNIGHT_STAY':
+      return 'Overnight stay'
+    case 'TERMINAL_STAY':
+      return 'Current or final stay'
+    default:
+      return 'Same-day stop'
+  }
 }

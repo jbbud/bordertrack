@@ -15,6 +15,12 @@ const AIRPORT_COORDINATES: Record<string, [number, number]> = {
   'DEN': [39.7392, -104.6737], // Denver [lat, lng]
   'DFW': [32.8998, -97.0381], // Dallas/Fort Worth [lat, lng]
   'ATL': [33.7490, -84.4281], // Atlanta [lat, lng]
+  'DCA': [38.8512, -77.0402], // Ronald Reagan Washington National [lat, lng]
+  'IAD': [38.9531, -77.4565], // Washington Dulles [lat, lng]
+  'BWI': [39.1754, -76.6684], // Baltimore/Washington [lat, lng]
+  'EWR': [40.6895, -74.1745], // Newark Liberty [lat, lng]
+  'LGA': [40.7769, -73.8740], // New York LaGuardia [lat, lng]
+  'PHL': [39.8744, -75.2424], // Philadelphia [lat, lng]
 
   // International Airports
   'LHR': [51.4775, -0.4543], // London Heathrow [lat, lng]

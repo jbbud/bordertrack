@@ -111,7 +111,7 @@ function AppContent() {
             )}
 
             {activeTab === 'map-generation' && (
-              <MapGenerationView />
+              <MapGenerationView entries={entries} />
             )}
           </>
         )}
