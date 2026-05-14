@@ -88,6 +88,14 @@ export function buildRouteSegments({
   const firstEntryForYear = selectedYear
     ? sortedEntries.find(entry => new Date(entry.timestamp).getFullYear() === selectedYear)
     : sortedEntries[0]
+  const classifications = sortedEntries.map((entry, index) => (
+    classifyDestinationStop(
+      index > 1 ? sortedEntries[index - 2] : undefined,
+      index > 0 ? sortedEntries[index - 1] : undefined,
+      entry,
+      index < sortedEntries.length - 1 ? sortedEntries[index + 1] : undefined
+    )
+  ))
 
   const segments: RouteSegment[] = []
 
@@ -102,6 +110,8 @@ export function buildRouteSegments({
     const fromEntry = index > 0 ? sortedEntries[index - 1] : undefined
     const nextEntry = index < sortedEntries.length - 1 ? sortedEntries[index + 1] : undefined
     const entryMetadata = metadataByEntryId.get(toEntry.id)
+    const classification = classifications[index]
+    const fromClassification = fromEntry ? classifications[index - 1] : undefined
     const startsFromYearStart =
       Boolean(selectedYear && yearMetadata?.startingCoords && firstEntryForYear?.id === toEntry.id)
 
@@ -110,17 +120,26 @@ export function buildRouteSegments({
     const fromAnchor = startsFromYearStart
       ? { coords: yearMetadata!.startingCoords!, source: 'HOMEBASE' as const }
       : fromEntry
-        ? getStayAnchor(index - 1, sortedEntries, metadataByEntryId, fromAnchorWarnings)
-        : getStayAnchor(index, sortedEntries, metadataByEntryId, fromAnchorWarnings)
-    const toAnchor = getStayAnchor(index, sortedEntries, metadataByEntryId, toAnchorWarnings)
+        ? getStayAnchor(index - 1, sortedEntries, metadataByEntryId, classifications, fromAnchorWarnings)
+        : getStayAnchor(index, sortedEntries, metadataByEntryId, classifications, fromAnchorWarnings)
+    const toAnchor = getStayAnchor(index, sortedEntries, metadataByEntryId, classifications, toAnchorWarnings)
 
+    const travelMethod = entryMetadata?.travelMethod || inferDefaultTravelMethod(toEntry, fromEntry)
     const metadataOriginIsUsable = isUsableCoord(entryMetadata?.coords.origin)
     const metadataDestinationIsUsable = isUsableCoord(entryMetadata?.coords.destination)
-    const hasCompleteMetadata = Boolean(entryMetadata && metadataOriginIsUsable && metadataDestinationIsUsable)
+    const errandStopDestinationIsExplicit = isExplicitErrandDestination(
+      classification,
+      entryMetadata,
+      metadataDestinationIsUsable,
+      fromAnchor.coords,
+      toAnchor.coords,
+      nextEntry ? metadataByEntryId.get(nextEntry.id) : undefined
+    )
+    const hasEffectiveDestination =
+      classification === 'ERRAND_STOP' ? errandStopDestinationIsExplicit : metadataDestinationIsUsable
+    const hasCompleteMetadata = Boolean(entryMetadata && metadataOriginIsUsable && hasEffectiveDestination)
     const hasPartialMetadata = Boolean(entryMetadata && !hasCompleteMetadata)
-    const travelMethod = entryMetadata?.travelMethod || inferDefaultTravelMethod(toEntry, fromEntry)
     const quality = getSegmentQuality(hasCompleteMetadata, hasPartialMetadata)
-    const classification = classifyDestinationStop(fromEntry, toEntry, nextEntry)
     const fromLabel = startsFromYearStart
       ? yearMetadata!.startingLocationInput || 'Year start'
       : fromEntry
@@ -133,6 +152,7 @@ export function buildRouteSegments({
       entries: sortedEntries,
       metadataByEntryId,
       entryMetadata,
+      classification,
       fromAnchor: fromAnchor.coords,
       toAnchor: toAnchor.coords,
       metadataOriginIsUsable,
@@ -140,9 +160,6 @@ export function buildRouteSegments({
     })
 
     const canCreatePreGap = Boolean(fromEntry || startsFromYearStart)
-    const fromClassification = fromEntry
-      ? classifyDestinationStop(index > 1 ? sortedEntries[index - 2] : undefined, fromEntry, toEntry)
-      : undefined
     if (
       canCreatePreGap &&
       shouldCreateConnector(fromAnchor, fromClassification) &&
@@ -172,7 +189,7 @@ export function buildRouteSegments({
     if (!metadataOriginIsUsable && !canCreatePreGap) {
       travelWarnings.push(...fromAnchorWarnings)
     }
-    if (!metadataDestinationIsUsable) {
+    if (!hasEffectiveDestination) {
       travelWarnings.push(...toAnchorWarnings)
     }
     if (quality === 'ROUGH') {
@@ -242,6 +259,7 @@ function getRouteEndpoints({
   entries,
   metadataByEntryId,
   entryMetadata,
+  classification,
   fromAnchor,
   toAnchor,
   metadataOriginIsUsable,
@@ -251,6 +269,7 @@ function getRouteEndpoints({
   entries: TravelEntry[]
   metadataByEntryId: Map<string, MappingMetadata>
   entryMetadata?: MappingMetadata
+  classification: RouteSegmentClassification
   fromAnchor: Coord
   toAnchor: Coord
   metadataOriginIsUsable: boolean
@@ -261,6 +280,7 @@ function getRouteEndpoints({
   const nextEntry = entryIndex < entries.length - 1 ? entries[entryIndex + 1] : undefined
   const previousMetadata = previousEntry ? metadataByEntryId.get(previousEntry.id) : undefined
   const nextMetadata = nextEntry ? metadataByEntryId.get(nextEntry.id) : undefined
+  const previousErrandDestinationIsExplicit = hasSpecificErrandDestination(previousMetadata)
   const warnings: string[] = []
   let origin = metadataOriginIsUsable ? entryMetadata!.coords.origin : fromAnchor
   let destination = metadataDestinationIsUsable ? entryMetadata!.coords.destination : toAnchor
@@ -268,6 +288,53 @@ function getRouteEndpoints({
   const hasCustomDestinationInput = Boolean(entryMetadata?.addressInputs?.destination?.trim())
 
   if (entryMetadata?.travelMethod === 'DRIVE') {
+    if (classification === 'ERRAND_STOP') {
+      if (!hasCustomOriginInput && !coordsAreClose(origin, fromAnchor)) {
+        warnings.push('Using the prior stay/homebase point as the errand origin.')
+        origin = fromAnchor
+      }
+
+      if (
+        !isExplicitErrandDestination(
+          classification,
+          entryMetadata,
+          metadataDestinationIsUsable,
+          fromAnchor,
+          toAnchor,
+          nextMetadata
+        )
+      ) {
+        if (!coordsAreClose(destination, origin)) {
+          warnings.push('Errand destination needs a specific pin before this route can be mapped precisely.')
+        }
+        destination = origin
+      }
+
+      return { origin, destination, warnings }
+    }
+
+    if (classification === 'ERRAND_RETURN') {
+      if (!hasCustomOriginInput && previousErrandDestinationIsExplicit) {
+        if (!coordsAreClose(origin, previousMetadata!.coords.destination)) {
+          warnings.push(`Using ${getLocationDisplayName(previousEntry!.location)}'s errand destination as the return origin.`)
+        }
+        origin = previousMetadata!.coords.destination
+      } else if (!hasCustomOriginInput) {
+        warnings.push('Errand return needs the previous errand destination pin before this route can be mapped precisely.')
+      }
+
+      if (!hasCustomDestinationInput && !coordsAreClose(destination, toAnchor)) {
+        warnings.push('Using the homebase/stay point as the errand return destination.')
+        destination = toAnchor
+      }
+
+      if (!hasCustomOriginInput && !previousErrandDestinationIsExplicit) {
+        origin = destination
+      }
+
+      return { origin, destination, warnings }
+    }
+
     if (
       previousEntry &&
       !hasCustomOriginInput &&
@@ -346,25 +413,73 @@ function shouldCreateConnector(
   anchor: StayAnchor,
   classification: RouteSegmentClassification | undefined
 ): boolean {
-  const isTransientStop = classification === 'DRIVE_THROUGH' || classification === 'ERRAND_STOP'
-  if (!isTransientStop) return true
+  if (classification === 'DRIVE_THROUGH' || classification === 'ERRAND_STOP') {
+    return false
+  }
 
   return anchor.source === 'HOMEBASE' || anchor.source === 'AIRPORT'
+}
+
+function isExplicitErrandDestination(
+  classification: RouteSegmentClassification,
+  entryMetadata: MappingMetadata | undefined,
+  metadataDestinationIsUsable: boolean,
+  fromAnchor: Coord,
+  toAnchor: Coord,
+  nextMetadata?: MappingMetadata
+): boolean {
+  if (classification !== 'ERRAND_STOP') return metadataDestinationIsUsable
+  if (!metadataDestinationIsUsable || !entryMetadata) return false
+  if (entryMetadata.addressInputs?.destination?.trim()) return true
+
+  const destination = entryMetadata.coords.destination
+  if (!hasSpecificErrandDestination(entryMetadata)) return false
+  if (coordsAreClose(destination, fromAnchor) || coordsAreClose(destination, toAnchor)) return false
+  if (isUsableCoord(nextMetadata?.coords.origin) && coordsAreClose(destination, nextMetadata.coords.origin)) return false
+
+  return true
+}
+
+function hasSpecificErrandDestination(metadata: MappingMetadata | undefined): boolean {
+  if (!isUsableCoord(metadata?.coords.destination)) return false
+  return Boolean(metadata.addressInputs?.destination?.trim())
 }
 
 function getStayAnchor(
   entryIndex: number,
   entries: TravelEntry[],
   metadataByEntryId: Map<string, MappingMetadata>,
+  classifications: RouteSegmentClassification[],
   warnings: string[]
 ): StayAnchor {
   const entry = entries[entryIndex]
   const metadata = metadataByEntryId.get(entry.id)
+  const classification = classifications[entryIndex]
 
   if (isUsableCoord(metadata?.homebaseCoords)) {
     return {
       coords: metadata.homebaseCoords,
       source: 'HOMEBASE',
+    }
+  }
+
+  const linkedErrandHomebase = classification === 'ERRAND_RETURN'
+    ? getLinkedErrandHomebase(entryIndex, entries, metadataByEntryId)
+    : undefined
+  if (linkedErrandHomebase) {
+    return {
+      coords: linkedErrandHomebase,
+      source: 'HOMEBASE',
+    }
+  }
+
+  if (classification === 'OVERNIGHT_STAY' || classification === 'TERMINAL_STAY') {
+    const knownHomebase = getKnownHomebaseForLocation(entryIndex, entries, metadataByEntryId)
+    if (knownHomebase) {
+      return {
+        coords: knownHomebase,
+        source: 'HOMEBASE',
+      }
     }
   }
 
@@ -378,6 +493,51 @@ function getStayAnchor(
   }
 
   return getCoordsWithWarning(entry.location, warnings)
+}
+
+function getKnownHomebaseForLocation(
+  entryIndex: number,
+  entries: TravelEntry[],
+  metadataByEntryId: Map<string, MappingMetadata>
+): Coord | undefined {
+  const entry = entries[entryIndex]
+
+  for (let index = entryIndex - 1; index >= 0; index -= 1) {
+    const metadata = metadataByEntryId.get(entries[index].id)
+    if (areSameLocation(entries[index].location, entry.location) && isUsableCoord(metadata?.homebaseCoords)) {
+      return metadata.homebaseCoords
+    }
+  }
+
+  for (let index = entryIndex + 1; index < entries.length; index += 1) {
+    const metadata = metadataByEntryId.get(entries[index].id)
+    if (areSameLocation(entries[index].location, entry.location) && isUsableCoord(metadata?.homebaseCoords)) {
+      return metadata.homebaseCoords
+    }
+  }
+
+  return undefined
+}
+
+function getLinkedErrandHomebase(
+  entryIndex: number,
+  entries: TravelEntry[],
+  metadataByEntryId: Map<string, MappingMetadata>
+): Coord | undefined {
+  if (entryIndex < 2) return undefined
+
+  const currentEntry = entries[entryIndex]
+  const linkedStayEntry = entries[entryIndex - 2]
+  const linkedStayMetadata = metadataByEntryId.get(linkedStayEntry.id)
+
+  if (
+    areSameLocation(currentEntry.location, linkedStayEntry.location) &&
+    isUsableCoord(linkedStayMetadata?.homebaseCoords)
+  ) {
+    return linkedStayMetadata.homebaseCoords
+  }
+
+  return undefined
 }
 
 function getCoordsWithWarning(location: Location, warnings: string[]): StayAnchor {
@@ -452,10 +612,20 @@ function getGeometryMode(travelMethod: TravelMethod, quality: RouteSegmentQualit
 }
 
 function classifyDestinationStop(
+  previousPreviousEntry: TravelEntry | undefined,
   previousEntry: TravelEntry | undefined,
   currentEntry: TravelEntry,
   nextEntry: TravelEntry | undefined
 ): RouteSegmentClassification {
+  if (
+    previousPreviousEntry &&
+    previousEntry &&
+    areSameLocation(previousPreviousEntry.location, currentEntry.location) &&
+    !isOvernightStay(previousEntry, currentEntry)
+  ) {
+    return 'ERRAND_RETURN'
+  }
+
   if (!nextEntry) return 'TERMINAL_STAY'
 
   if (isOvernightStay(currentEntry, nextEntry)) {

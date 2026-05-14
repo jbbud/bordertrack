@@ -130,7 +130,9 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
 
       for (const metadata of mappingMetadata) {
         if (metadata.entryId && metadata.travelMethod && metadata.coords) {
-          await db.mappingMetadata.put(metadata)
+          const { confidence: _confidence, ...cleanMetadata } =
+            metadata as MappingMetadata & { confidence?: unknown }
+          await db.mappingMetadata.put(cleanMetadata)
         }
       }
 

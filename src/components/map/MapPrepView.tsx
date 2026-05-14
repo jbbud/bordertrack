@@ -11,7 +11,7 @@ import { getLocationDisplayName } from '../../utils/locations'
 import { formatTimestampForDisplay } from '../../utils/timeCalc'
 import { isOvernightStay } from '../../utils/timeCalc'
 import { geocodeLocation } from '../../utils/geocoding'
-import { coordsAreClose, getAvailableTravelYears, getMappableTravelEntries, isUsableCoord } from '../../utils/routeSegments'
+import { areSameLocation, coordsAreClose, getAvailableTravelYears, getMappableTravelEntries, isUsableCoord } from '../../utils/routeSegments'
 
 interface MapPrepViewProps {
   entries: TravelEntry[]
@@ -96,7 +96,6 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
           origin: [0, 0],
           destination: [0, 0]
         },
-        confidence: existingMetadata?.confidence || 'LOW',
         source: 'USER_INPUT',
         lastUpdated: new Date().toISOString(),
       }
@@ -460,13 +459,6 @@ function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, o
           <h4 className="font-medium text-gray-900">{previousLocationName} to {locationName}</h4>
           <p className="text-sm text-gray-600">Arrival: {timestamp}</p>
         </div>
-        <div className={`px-2 py-1 rounded text-xs ${
-          entry.metadata?.confidence === 'HIGH' ? 'bg-green-100 text-green-800' :
-          entry.metadata?.confidence === 'MEDIUM' ? 'bg-yellow-100 text-yellow-800' :
-          'bg-gray-100 text-gray-600'
-        }`}>
-          {entry.metadata?.confidence || 'No Data'}
-        </div>
       </div>
 
       {/* Travel Method Selection */}
@@ -550,43 +542,24 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
   const [showHomebase, setShowHomebase] = useState(addressInputs?.homebase ? true : isOvernightStay(currentEntry, nextEntry))
   const [showDriveThroughDestination, setShowDriveThroughDestination] = useState(false)
   const initializedRef = useRef(false)
+  const previousPreviousEntry = index > 1 ? allEntries[index - 2] : undefined
+  const isCurrentStayOvernight = isOvernightStay(currentEntry, nextEntry)
+  const isErrandStop = Boolean(
+    previousEntry &&
+    nextEntry &&
+    !isCurrentStayOvernight &&
+    areSameLocation(previousEntry.location, nextEntry.location)
+  )
+  const isErrandReturn = Boolean(
+    previousPreviousEntry &&
+    previousEntry &&
+    !isOvernightStay(previousEntry, currentEntry) &&
+    areSameLocation(previousPreviousEntry.location, currentEntry.location)
+  )
 
-  const getInternalAnchorCoords = (entryIndex: number): [number, number] | undefined => {
-    const entry = allEntries[entryIndex]
-    const metadata = entry?.metadata
-    if (!entry) return undefined
-
-    if (isUsableCoord(metadata?.homebaseCoords)) {
-      return metadata.homebaseCoords
-    }
-
-    const nextEntryForAnchor = allEntries[entryIndex + 1]
-    const nextMetadata = nextEntryForAnchor?.metadata
-    if (
-      nextEntryForAnchor &&
-      !isOvernightStay(entry, nextEntryForAnchor) &&
-      nextMetadata?.travelMethod === 'FLIGHT' &&
-      isUsableCoord(nextMetadata.coords.origin)
-    ) {
-      return nextMetadata.coords.origin
-    }
-
-    if (metadata?.travelMethod === 'FLIGHT' && isUsableCoord(metadata.coords.destination)) {
-      return metadata.coords.destination
-    }
-
-    return undefined
-  }
-
-  const findPreviousHomebaseCoords = (): [number, number] | undefined => {
-    for (let i = index - 1; i >= 0; i -= 1) {
-      const anchorCoords = getInternalAnchorCoords(i)
-      if (anchorCoords) {
-        return anchorCoords
-      }
-    }
-    return undefined
-  }
+  const getExactHomebaseCoords = (entry?: EntryWithMetadata): [number, number] | undefined => (
+    isUsableCoord(entry?.metadata?.homebaseCoords) ? entry.metadata.homebaseCoords : undefined
+  )
 
   const findPreviousFlightArrivalCoords = (): [number, number] | undefined => {
     if (
@@ -604,16 +577,6 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
       isUsableCoord(nextEntry.metadata.coords.origin)
     ) {
       return nextEntry.metadata.coords.origin
-    }
-    return undefined
-  }
-
-  const findNextHomebaseCoords = (): [number, number] | undefined => {
-    for (let i = index + 1; i < allEntries.length; i += 1) {
-      const anchorCoords = getInternalAnchorCoords(i)
-      if (anchorCoords) {
-        return anchorCoords
-      }
     }
     return undefined
   }
@@ -655,17 +618,65 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
   useEffect(() => {
     if (travelMethod !== 'DRIVE') return
 
-    // Only auto-fill same-day pass-throughs and same-day drives to/from airports.
-    const isOvernight = isOvernightStay(currentEntry, nextEntry)
-    if (isOvernight) return
+    // Only auto-fill same-day pass-throughs, errands, and same-day drives to/from airports.
+    if (isCurrentStayOvernight) return
 
     const previousArrivalCoords = findPreviousFlightArrivalCoords()
     const nextDepartureAirportCoords = findNextFlightOriginCoords()
-    const previousHomebaseCoords = findPreviousHomebaseCoords()
+    const previousHomebaseCoords = getExactHomebaseCoords(previousEntry)
+    const currentHomebaseCoords = getExactHomebaseCoords(currentEntry)
+    const nextHomebaseCoords = getExactHomebaseCoords(nextEntry)
+    const linkedErrandHomebaseCoords = getExactHomebaseCoords(previousPreviousEntry)
+
+    if (isErrandStop) {
+      const originAutoFillCoords = previousHomebaseCoords
+
+      if (
+        originAutoFillCoords &&
+        !localAddressInputs.origin &&
+        (isCoordsEmpty(coords.origin) || !coordsAreClose(coords.origin, originAutoFillCoords))
+      ) {
+        onCoordsChange(entryId, 'origin', originAutoFillCoords)
+      }
+
+      return
+    }
+
+    if (isErrandReturn) {
+      const previousErrandDestinationCoords = previousEntry?.metadata?.coords.destination
+      const destinationHomebaseCoords =
+        currentHomebaseCoords ||
+        linkedErrandHomebaseCoords
+      const previousErrandDestinationLooksSpecific = Boolean(
+        previousEntry?.metadata?.addressInputs?.destination?.trim() &&
+        isUsableCoord(previousErrandDestinationCoords) &&
+        (!destinationHomebaseCoords || !coordsAreClose(previousErrandDestinationCoords, destinationHomebaseCoords))
+      )
+
+      if (
+        previousErrandDestinationLooksSpecific &&
+        previousErrandDestinationCoords &&
+        !localAddressInputs.origin &&
+        (isCoordsEmpty(coords.origin) || !coordsAreClose(coords.origin, previousErrandDestinationCoords))
+      ) {
+        onCoordsChange(entryId, 'origin', previousErrandDestinationCoords)
+      }
+
+      if (
+        destinationHomebaseCoords &&
+        !localAddressInputs.destination &&
+        (isCoordsEmpty(coords.destination) || !coordsAreClose(coords.destination, destinationHomebaseCoords))
+      ) {
+        onCoordsChange(entryId, 'destination', destinationHomebaseCoords)
+      }
+
+      return
+    }
+
     const destinationHomebaseCoords =
-      currentEntry.metadata?.homebaseCoords ||
+      currentHomebaseCoords ||
       nextDepartureAirportCoords ||
-      findNextHomebaseCoords()
+      nextHomebaseCoords
 
     const originAutoFillCoords = previousArrivalCoords || previousHomebaseCoords
 
@@ -695,7 +706,11 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
     localAddressInputs.destination,
     onCoordsChange,
     currentEntry,
-    nextEntry
+    nextEntry,
+    previousEntry,
+    isCurrentStayOvernight,
+    isErrandStop,
+    isErrandReturn
   ])
 
   const updateAddressInputs = (updates: Partial<typeof localAddressInputs>) => {
@@ -784,7 +799,7 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
 
       {/* Origin/Destination Inputs */}
       {(() => {
-        const isOvernight = isOvernightStay(currentEntry, nextEntry)
+        const isOvernight = isCurrentStayOvernight
         
         // For flights: always show origin/destination (layovers are normal)
         if (travelMethod === 'FLIGHT') {
@@ -895,9 +910,8 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
         
         // For drives: show different behavior based on overnight status or flight travel
         if (travelMethod === 'DRIVE') {
-          // Show full inputs if there's an overnight stay OR if the next entry is a flight (drove to airport)
-          if (isOvernight || nextEntry?.metadata?.travelMethod === 'FLIGHT') {
-            // Overnight drive or drove to fly: show full origin/destination inputs
+          // Show full inputs if the drive has specific endpoints or is part of an errand.
+          if (isOvernight || nextEntry?.metadata?.travelMethod === 'FLIGHT' || isErrandStop || isErrandReturn) {
             return (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Origin */}
