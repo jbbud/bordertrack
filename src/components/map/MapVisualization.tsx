@@ -3,7 +3,7 @@
  * Interactive world map with derived route segments and animation
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet'
 import { Card, Button } from '../ui'
 import { RouteSegment, TravelEntry } from '../../types/travel'
@@ -38,19 +38,41 @@ interface RouteAnimationState {
   routeIndex: number
   cameraProgress: number
   routeProgress: number
+  frameTimestamp: number
 }
 
-const CAMERA_INTERPOLATION_MS = 900
+interface RouteCameraTiming {
+  cameraDurationMs: number
+  arrowDelayMs: number
+}
+
+const CAMERA_BASE_DURATION_MS = 900
+const CAMERA_MAX_DURATION_MS = 1600
 const ARROW_START_CAMERA_PROGRESS = 0.85
 const ROUTE_TRAVEL_MS = 1800
-const ROUTE_TOTAL_MS = CAMERA_INTERPOLATION_MS * ARROW_START_CAMERA_PROGRESS + ROUTE_TRAVEL_MS
 const CAMERA_PADDING: [number, number] = [24, 24]
+const CAMERA_MAX_ZOOM = 8
+const CAMERA_MAX_ZOOM_IN_DELTA = 2.25
+const CAMERA_CLOSE_PIXEL_THRESHOLD = 28
+const CAMERA_CLOSE_ZOOM_THRESHOLD = 0.18
+const POINTER_MAX_ROTATION_DEGREES_PER_SECOND = 360
+const POINTER_ROUTE_START_SNAP_PROGRESS = 0.02
+const POINTER_BEARING_WINDOW_ROUTE_FRACTION = 0.025
+const POINTER_MIN_BEARING_WINDOW_METERS = 50
+const POINTER_MAX_BEARING_WINDOW_METERS = 50000
+const POINTER_MAX_FRAME_SECONDS = 0.12
+
+const defaultCameraTiming: RouteCameraTiming = {
+  cameraDurationMs: CAMERA_BASE_DURATION_MS,
+  arrowDelayMs: CAMERA_BASE_DURATION_MS * ARROW_START_CAMERA_PROGRESS,
+}
 
 const idleAnimationState: RouteAnimationState = {
   isPlaying: false,
   routeIndex: 0,
   cameraProgress: 1,
   routeProgress: 0,
+  frameTimestamp: 0,
 }
 
 export function MapVisualization({ selectedYear, entries }: MapVisualizationProps) {
@@ -58,6 +80,7 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
   const [loading, setLoading] = useState(false)
   const [animation, setAnimation] = useState<RouteAnimationState>(idleAnimationState)
   const animationRef = useRef<number>()
+  const cameraTimingsRef = useRef<Record<string, RouteCameraTiming>>({})
   const animationRoutes = useMemo(() => getAnimationRoutes(routes), [routes])
 
   useEffect(() => {
@@ -93,6 +116,7 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
           if (animationRef.current) {
             cancelAnimationFrame(animationRef.current)
           }
+          cameraTimingsRef.current = {}
           setAnimation(idleAnimationState)
         }
       } catch (error) {
@@ -126,13 +150,20 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
       cancelAnimationFrame(animationRef.current)
     }
 
+    cameraTimingsRef.current = {}
     const routeCount = animationRoutes.length
     const animateRoute = (routeIndex: number, routeStartedAt: number) => {
       animationRef.current = requestAnimationFrame((timestamp) => {
         const elapsed = timestamp - routeStartedAt
-        const cameraProgress = clamp(elapsed / CAMERA_INTERPOLATION_MS)
+        const route = animationRoutes[routeIndex]
+        const routeKey = getAnimationRouteKey(routeIndex, route)
+        const cameraTiming = cameraTimingsRef.current[routeKey] ?? defaultCameraTiming
+        const routeTotalMs = cameraTiming.arrowDelayMs + ROUTE_TRAVEL_MS
+        const cameraProgress = cameraTiming.cameraDurationMs === 0
+          ? 1
+          : clamp(elapsed / cameraTiming.cameraDurationMs)
         const routeProgress = clamp(
-          (elapsed - CAMERA_INTERPOLATION_MS * ARROW_START_CAMERA_PROGRESS) / ROUTE_TRAVEL_MS
+          (elapsed - cameraTiming.arrowDelayMs) / ROUTE_TRAVEL_MS
         )
 
         setAnimation({
@@ -140,9 +171,10 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
           routeIndex,
           cameraProgress,
           routeProgress,
+          frameTimestamp: timestamp,
         })
 
-        if (elapsed < ROUTE_TOTAL_MS) {
+        if (elapsed < routeTotalMs) {
           animateRoute(routeIndex, routeStartedAt)
           return
         }
@@ -157,17 +189,20 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
           routeIndex,
           cameraProgress: 1,
           routeProgress: 1,
+          frameTimestamp: timestamp,
         })
       })
     }
 
+    const startedAt = performance.now()
     setAnimation({
       isPlaying: true,
       routeIndex: 0,
       cameraProgress: 0,
       routeProgress: 0,
+      frameTimestamp: startedAt,
     })
-    animateRoute(0, performance.now())
+    animateRoute(0, startedAt)
   }
 
   const stopAnimation = () => {
@@ -179,6 +214,10 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
       isPlaying: false,
     }))
   }
+
+  const handleCameraTimingChange = useCallback((routeKey: string, cameraTiming: RouteCameraTiming) => {
+    cameraTimingsRef.current[routeKey] = cameraTiming
+  }, [])
 
   const displayRoutes = animation.isPlaying ? animationRoutes.slice(0, animation.routeIndex + 1) : routes
 
@@ -223,11 +262,17 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
           <MapContainer
             center={[20, 0] as [number, number]}
             zoom={2}
+            zoomSnap={0.25}
+            zoomDelta={0.25}
+            fadeAnimation
             style={{ height: '100%', width: '100%', position: 'relative', zIndex: 0 }}
             className="rounded-lg relative z-0"
           >
             <TileLayer
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              updateWhenZooming
+              updateWhenIdle={false}
+              keepBuffer={5}
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             />
 
@@ -235,6 +280,7 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
               routes={routes}
               displayRoutes={displayRoutes}
               animation={animation}
+              onCameraTimingChange={handleCameraTimingChange}
             />
 
             {displayRoutes.map((route, index) => (
@@ -243,6 +289,7 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
                 route={route}
                 mode={animation.isPlaying && index === animation.routeIndex ? 'active' : 'complete'}
                 progress={animation.isPlaying && index === animation.routeIndex ? animation.routeProgress : 1}
+                frameTimestamp={animation.frameTimestamp}
               />
             ))}
           </MapContainer>
@@ -329,25 +376,43 @@ interface MapCameraControllerProps {
   routes: RenderedRouteSegment[]
   displayRoutes: RenderedRouteSegment[]
   animation: RouteAnimationState
+  onCameraTimingChange: (routeKey: string, cameraTiming: RouteCameraTiming) => void
 }
 
-function MapCameraController({ routes, displayRoutes, animation }: MapCameraControllerProps) {
+interface CameraView {
+  center: L.LatLng
+  zoom: number
+}
+
+function MapCameraController({
+  routes,
+  displayRoutes,
+  animation,
+  onCameraTimingChange,
+}: MapCameraControllerProps) {
   const map = useMap()
   const transitionKeyRef = useRef('')
-  const startBoundsRef = useRef<L.LatLngBounds | null>(null)
-  const targetBoundsRef = useRef<L.LatLngBounds | null>(null)
+  const clearTileRefreshRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      clearTileRefreshRef.current?.()
+      clearTileRefreshRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (animation.isPlaying) return
 
+    clearTileRefreshRef.current?.()
+    clearTileRefreshRef.current = null
+    map.stop()
     transitionKeyRef.current = ''
-    startBoundsRef.current = null
-    targetBoundsRef.current = null
 
     const bounds = getBoundsForRoutes(routes)
     if (!bounds) return
 
-    map.fitBounds(bounds, { padding: CAMERA_PADDING })
+    map.fitBounds(bounds, { padding: CAMERA_PADDING, animate: false })
   }, [animation.isPlaying, map, routes])
 
   useEffect(() => {
@@ -357,26 +422,37 @@ function MapCameraController({ routes, displayRoutes, animation }: MapCameraCont
     const targetBounds = route ? getBoundsForRoute(route) : null
     if (!targetBounds) return
 
-    const transitionKey = `${animation.routeIndex}:${route.id}`
+    const transitionKey = getAnimationRouteKey(animation.routeIndex, route)
     if (transitionKeyRef.current !== transitionKey) {
       transitionKeyRef.current = transitionKey
-      startBoundsRef.current = map.getBounds()
-      targetBoundsRef.current = targetBounds
+      const startCamera = getCurrentCamera(map)
+      const targetCamera = getCameraForBounds(map, targetBounds, startCamera)
+      const shouldSkipCamera = isCameraVisuallyClose(map, startCamera, targetCamera)
+      const cameraDurationMs = shouldSkipCamera
+        ? 0
+        : getCameraDurationMs(map, startCamera, targetCamera)
+      const cameraTiming = {
+        cameraDurationMs,
+        arrowDelayMs: cameraDurationMs * ARROW_START_CAMERA_PROGRESS,
+      }
+
+      onCameraTimingChange(transitionKey, cameraTiming)
+      clearTileRefreshRef.current?.()
+      clearTileRefreshRef.current = null
+      map.stop()
+
+      if (!shouldSkipCamera) {
+        clearTileRefreshRef.current = scheduleTileUpdateNudge(map, cameraDurationMs)
+        map.setView(targetCamera.center, targetCamera.zoom, {
+          animate: true,
+          duration: cameraDurationMs / 1000,
+          easeLinearity: 0.25,
+        })
+      } else {
+        clearTileRefreshRef.current = null
+      }
     }
-
-    if (!startBoundsRef.current || !targetBoundsRef.current) return
-
-    const interpolatedBounds = interpolateBounds(
-      startBoundsRef.current,
-      targetBoundsRef.current,
-      animation.cameraProgress
-    )
-
-    map.fitBounds(interpolatedBounds, {
-      animate: false,
-      padding: CAMERA_PADDING,
-    })
-  }, [animation, displayRoutes, map])
+  }, [animation, displayRoutes, map, onCameraTimingChange])
 
   return null
 }
@@ -385,18 +461,26 @@ interface RouteLayerProps {
   route: RenderedRouteSegment
   mode: 'complete' | 'active'
   progress: number
+  frameTimestamp: number
 }
 
-function RouteLayer({ route, mode, progress }: RouteLayerProps) {
+function RouteLayer({ route, mode, progress, frameTimestamp }: RouteLayerProps) {
   const coordinates = getLatLngCoordinates(route.geometry)
+  const routeProgress = coordinates.length > 0 ? getRouteProgress(coordinates, progress) : null
+  const isActive = mode === 'active'
+  const visualBearing = useSmoothedBearing(
+    route.id,
+    routeProgress?.bearing ?? 0,
+    progress,
+    isActive,
+    frameTimestamp
+  )
 
-  if (coordinates.length === 0) return null
+  if (coordinates.length === 0 || !routeProgress) return null
 
   const origin = coordinates[0]
   const destination = coordinates[coordinates.length - 1]
   const routeColor = getRouteColor(route)
-  const routeProgress = getRouteProgress(coordinates, progress)
-  const isActive = mode === 'active'
 
   return (
     <>
@@ -425,7 +509,7 @@ function RouteLayer({ route, mode, progress }: RouteLayerProps) {
           {progress > 0 && progress < 1 && (
             <Marker
               position={routeProgress.position}
-              icon={createArrowIcon(routeProgress.bearing)}
+              icon={createArrowIcon(visualBearing)}
               interactive={false}
               zIndexOffset={1000}
             />
@@ -461,6 +545,55 @@ function RouteLayer({ route, mode, progress }: RouteLayerProps) {
   )
 }
 
+function useSmoothedBearing(
+  routeId: string,
+  targetBearing: number,
+  progress: number,
+  isActive: boolean,
+  frameTimestamp: number
+): number {
+  const smoothedBearingRef = useRef<{
+    routeId: string
+    bearing: number
+    timestamp: number
+  } | null>(null)
+  const normalizedTarget = normalizeBearing(targetBearing)
+
+  if (!isActive) {
+    return normalizedTarget
+  }
+
+  const timestamp = frameTimestamp > 0 ? frameTimestamp : performance.now()
+  const previous = smoothedBearingRef.current
+  if (
+    !previous ||
+    previous.routeId !== routeId ||
+    progress <= POINTER_ROUTE_START_SNAP_PROGRESS ||
+    timestamp <= previous.timestamp
+  ) {
+    smoothedBearingRef.current = {
+      routeId,
+      bearing: normalizedTarget,
+      timestamp,
+    }
+    return normalizedTarget
+  }
+
+  const elapsedSeconds = Math.min(
+    POINTER_MAX_FRAME_SECONDS,
+    Math.max(0, (timestamp - previous.timestamp) / 1000)
+  )
+  const maxRotation = POINTER_MAX_ROTATION_DEGREES_PER_SECOND * elapsedSeconds
+  const nextBearing = rotateBearingToward(previous.bearing, normalizedTarget, maxRotation)
+
+  smoothedBearingRef.current = {
+    routeId,
+    bearing: nextBearing,
+    timestamp,
+  }
+  return nextBearing
+}
+
 function getLatLngCoordinates(geometry: any): [number, number][] {
   if (!geometry) return []
 
@@ -475,6 +608,10 @@ function getLatLngCoordinates(geometry: any): [number, number][] {
   }
 
   return []
+}
+
+function getAnimationRouteKey(routeIndex: number, route?: RenderedRouteSegment): string {
+  return `${routeIndex}:${route?.id ?? 'missing-route'}`
 }
 
 function getAnimationRoutes(routes: RenderedRouteSegment[]): RenderedRouteSegment[] {
@@ -534,22 +671,92 @@ function getBoundsForCoordinates(coordinates: [number, number][]): L.LatLngBound
   return bounds
 }
 
-function interpolateBounds(
-  startBounds: L.LatLngBounds,
-  targetBounds: L.LatLngBounds,
-  progress: number
-): L.LatLngBounds {
-  const amount = clamp(progress)
-  return L.latLngBounds(
-    [
-      interpolate(startBounds.getSouth(), targetBounds.getSouth(), amount),
-      interpolate(startBounds.getWest(), targetBounds.getWest(), amount),
-    ],
-    [
-      interpolate(startBounds.getNorth(), targetBounds.getNorth(), amount),
-      interpolate(startBounds.getEast(), targetBounds.getEast(), amount),
-    ]
+function getCurrentCamera(map: L.Map): CameraView {
+  return {
+    center: map.getCenter(),
+    zoom: map.getZoom(),
+  }
+}
+
+function getCameraForBounds(map: L.Map, bounds: L.LatLngBounds, startCamera: CameraView): CameraView {
+  const padding = L.point(CAMERA_PADDING[0], CAMERA_PADDING[1])
+  const mapMinZoom = map.getMinZoom()
+  const mapMaxZoom = map.getMaxZoom()
+  const minZoom = Number.isFinite(mapMinZoom) ? mapMinZoom : 0
+  const maxZoom = Number.isFinite(mapMaxZoom)
+    ? Math.min(mapMaxZoom, CAMERA_MAX_ZOOM)
+    : CAMERA_MAX_ZOOM
+  const boundsZoom = map.getBoundsZoom(bounds, false, padding)
+  const cappedZoom = boundsZoom > startCamera.zoom
+    ? Math.min(boundsZoom, startCamera.zoom + CAMERA_MAX_ZOOM_IN_DELTA)
+    : boundsZoom
+
+  return {
+    center: bounds.getCenter(),
+    zoom: Math.max(minZoom, Math.min(maxZoom, cappedZoom)),
+  }
+}
+
+function isCameraVisuallyClose(map: L.Map, startCamera: CameraView, targetCamera: CameraView): boolean {
+  const referenceZoom = Math.max(startCamera.zoom, targetCamera.zoom)
+  const startPoint = map.project(startCamera.center, referenceZoom)
+  const targetPoint = map.project(targetCamera.center, referenceZoom)
+
+  return (
+    startPoint.distanceTo(targetPoint) <= CAMERA_CLOSE_PIXEL_THRESHOLD &&
+    Math.abs(startCamera.zoom - targetCamera.zoom) <= CAMERA_CLOSE_ZOOM_THRESHOLD
   )
+}
+
+function getCameraDurationMs(map: L.Map, startCamera: CameraView, targetCamera: CameraView): number {
+  const referenceZoom = Math.min(startCamera.zoom, targetCamera.zoom)
+  const startPoint = map.project(startCamera.center, referenceZoom)
+  const targetPoint = map.project(targetCamera.center, referenceZoom)
+  const distanceFactor = clamp(startPoint.distanceTo(targetPoint) / 1200)
+  const zoomFactor = clamp(Math.abs(startCamera.zoom - targetCamera.zoom) / 3.5)
+  const movementFactor = Math.max(distanceFactor, zoomFactor)
+
+  return Math.round(interpolate(CAMERA_BASE_DURATION_MS, CAMERA_MAX_DURATION_MS, movementFactor))
+}
+
+function scheduleTileUpdateNudge(map: L.Map, cameraDurationMs: number): () => void {
+  let settled = false
+  let deferId: number | undefined
+  let fallbackId: number | undefined
+  const earliestRefreshAt = performance.now() + Math.max(0, cameraDurationMs - 50)
+
+  const clearListeners = () => {
+    map.off('moveend', updateTiles)
+    map.off('zoomend', updateTiles)
+    if (deferId !== undefined) {
+      window.clearTimeout(deferId)
+    }
+    if (fallbackId !== undefined) {
+      window.clearTimeout(fallbackId)
+    }
+  }
+
+  const updateTiles = () => {
+    if (settled) return
+    const waitMs = earliestRefreshAt - performance.now()
+    if (waitMs > 0) {
+      if (deferId !== undefined) {
+        window.clearTimeout(deferId)
+      }
+      deferId = window.setTimeout(updateTiles, waitMs)
+      return
+    }
+
+    settled = true
+    clearListeners()
+    map.fire('moveend')
+  }
+
+  map.once('moveend', updateTiles)
+  map.once('zoomend', updateTiles)
+  fallbackId = window.setTimeout(updateTiles, cameraDurationMs + 350)
+
+  return clearListeners
 }
 
 interface RouteProgress {
@@ -564,21 +771,12 @@ function getRouteProgress(coordinates: [number, number][], progress: number): Ro
   const first = coordinates[0]
   const last = coordinates[coordinates.length - 1]
 
-  if (coordinates.length <= 1 || amount <= 0) {
+  if (coordinates.length <= 1) {
     return {
       traveled: [first],
       remaining: coordinates,
       position: first,
-      bearing: coordinates.length > 1 ? getBearing(first, coordinates[1]) : 0,
-    }
-  }
-
-  if (amount >= 1) {
-    return {
-      traveled: coordinates,
-      remaining: [last],
-      position: last,
-      bearing: getBearing(coordinates[coordinates.length - 2], last),
+      bearing: 0,
     }
   }
 
@@ -589,6 +787,26 @@ function getRouteProgress(coordinates: [number, number][], progress: number): Ro
       remaining: [last],
       position: last,
       bearing: 0,
+    }
+  }
+
+  if (amount <= 0) {
+    const fallbackBearing = getBearing(first, coordinates[1])
+    return {
+      traveled: [first],
+      remaining: coordinates,
+      position: first,
+      bearing: getWindowedRouteBearing(coordinates, totalDistance, 0, fallbackBearing),
+    }
+  }
+
+  if (amount >= 1) {
+    const fallbackBearing = getBearing(coordinates[coordinates.length - 2], last)
+    return {
+      traveled: coordinates,
+      remaining: [last],
+      position: last,
+      bearing: getWindowedRouteBearing(coordinates, totalDistance, totalDistance, fallbackBearing),
     }
   }
 
@@ -612,7 +830,12 @@ function getRouteProgress(coordinates: [number, number][], progress: number): Ro
         traveled,
         remaining: [position, ...coordinates.slice(index + 1)],
         position,
-        bearing: getBearing(start, end),
+        bearing: getWindowedRouteBearing(
+          coordinates,
+          totalDistance,
+          targetDistance,
+          getBearing(start, end)
+        ),
       }
     }
 
@@ -624,7 +847,12 @@ function getRouteProgress(coordinates: [number, number][], progress: number): Ro
     traveled: coordinates,
     remaining: [last],
     position: last,
-    bearing: getBearing(coordinates[coordinates.length - 2], last),
+    bearing: getWindowedRouteBearing(
+      coordinates,
+      totalDistance,
+      totalDistance,
+      getBearing(coordinates[coordinates.length - 2], last)
+    ),
   }
 }
 
@@ -637,6 +865,70 @@ function getRouteDistance(coordinates: [number, number][]): number {
 
 function getLatLngDistance(start: [number, number], end: [number, number]): number {
   return L.latLng(start).distanceTo(L.latLng(end))
+}
+
+function getWindowedRouteBearing(
+  coordinates: [number, number][],
+  totalDistance: number,
+  targetDistance: number,
+  fallbackBearing: number
+): number {
+  const windowDistance = getBearingWindowDistance(totalDistance)
+  const halfWindow = windowDistance / 2
+  let startDistance = Math.max(0, targetDistance - halfWindow)
+  let endDistance = Math.min(totalDistance, targetDistance + halfWindow)
+
+  if (endDistance - startDistance < POINTER_MIN_BEARING_WINDOW_METERS) {
+    if (startDistance === 0) {
+      endDistance = Math.min(totalDistance, startDistance + POINTER_MIN_BEARING_WINDOW_METERS)
+    } else if (endDistance === totalDistance) {
+      startDistance = Math.max(0, endDistance - POINTER_MIN_BEARING_WINDOW_METERS)
+    }
+  }
+
+  if (endDistance <= startDistance) {
+    return fallbackBearing
+  }
+
+  const start = getRoutePositionAtDistance(coordinates, startDistance)
+  const end = getRoutePositionAtDistance(coordinates, endDistance)
+  if (getLatLngDistance(start, end) < 1) {
+    return fallbackBearing
+  }
+
+  return getBearing(start, end)
+}
+
+function getBearingWindowDistance(totalDistance: number): number {
+  return Math.min(
+    POINTER_MAX_BEARING_WINDOW_METERS,
+    Math.max(POINTER_MIN_BEARING_WINDOW_METERS, totalDistance * POINTER_BEARING_WINDOW_ROUTE_FRACTION)
+  )
+}
+
+function getRoutePositionAtDistance(
+  coordinates: [number, number][],
+  targetDistance: number
+): [number, number] {
+  if (targetDistance <= 0) return coordinates[0]
+
+  let distanceSoFar = 0
+  for (let index = 0; index < coordinates.length - 1; index += 1) {
+    const start = coordinates[index]
+    const end = coordinates[index + 1]
+    const segmentDistance = getLatLngDistance(start, end)
+
+    if (distanceSoFar + segmentDistance >= targetDistance) {
+      const segmentProgress = segmentDistance === 0
+        ? 0
+        : (targetDistance - distanceSoFar) / segmentDistance
+      return interpolateLatLng(start, end, segmentProgress)
+    }
+
+    distanceSoFar += segmentDistance
+  }
+
+  return coordinates[coordinates.length - 1]
 }
 
 function interpolateLatLng(
@@ -657,6 +949,24 @@ function getBearing(start: [number, number], end: [number, number]): number {
     turf.point([end[1], end[0]])
   )
   return Number.isFinite(bearing) ? bearing : 0
+}
+
+function rotateBearingToward(start: number, target: number, maxDelta: number): number {
+  const delta = getShortestBearingDelta(start, target)
+  if (Math.abs(delta) <= maxDelta) {
+    return normalizeBearing(target)
+  }
+
+  return normalizeBearing(start + Math.sign(delta) * maxDelta)
+}
+
+function getShortestBearingDelta(start: number, target: number): number {
+  return ((normalizeBearing(target) - normalizeBearing(start) + 540) % 360) - 180
+}
+
+function normalizeBearing(bearing: number): number {
+  if (!Number.isFinite(bearing)) return 0
+  return ((bearing % 360) + 360) % 360
 }
 
 function getRoutePathOptions(route: RouteSegment, routeColor: string): L.PathOptions {
