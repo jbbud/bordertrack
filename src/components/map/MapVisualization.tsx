@@ -3,12 +3,11 @@
  * Interactive world map with derived route segments and animation
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from 'react-leaflet'
 import { Card, Button } from '../ui'
 import { RouteSegment, TravelEntry } from '../../types/travel'
 import {
-  clearMappingMetadataForEntries,
   deleteOrphanMappingMetadata,
   getAllMappingMetadata,
   getYearMetadata,
@@ -34,13 +33,32 @@ interface RenderedRouteSegment extends RouteSegment {
   geometry?: any
 }
 
+interface RouteAnimationState {
+  isPlaying: boolean
+  routeIndex: number
+  cameraProgress: number
+  routeProgress: number
+}
+
+const CAMERA_INTERPOLATION_MS = 900
+const ARROW_START_CAMERA_PROGRESS = 0.85
+const ROUTE_TRAVEL_MS = 1800
+const ROUTE_TOTAL_MS = CAMERA_INTERPOLATION_MS * ARROW_START_CAMERA_PROGRESS + ROUTE_TRAVEL_MS
+const CAMERA_PADDING: [number, number] = [24, 24]
+
+const idleAnimationState: RouteAnimationState = {
+  isPlaying: false,
+  routeIndex: 0,
+  cameraProgress: 1,
+  routeProgress: 0,
+}
+
 export function MapVisualization({ selectedYear, entries }: MapVisualizationProps) {
   const [routes, setRoutes] = useState<RenderedRouteSegment[]>([])
   const [loading, setLoading] = useState(false)
-  const [isPlaying, setIsPlaying] = useState(false)
-  const [currentTimeIndex, setCurrentTimeIndex] = useState(0)
-  const [reloadTrigger, setReloadTrigger] = useState(0)
-  const animationRef = useRef<ReturnType<typeof setInterval>>()
+  const [animation, setAnimation] = useState<RouteAnimationState>(idleAnimationState)
+  const animationRef = useRef<number>()
+  const animationRoutes = useMemo(() => getAnimationRoutes(routes), [routes])
 
   useEffect(() => {
     let cancelled = false
@@ -72,8 +90,10 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
 
         if (!cancelled) {
           setRoutes(renderedRoutes.filter(route => route.geometry))
-          setCurrentTimeIndex(0)
-          setIsPlaying(false)
+          if (animationRef.current) {
+            cancelAnimationFrame(animationRef.current)
+          }
+          setAnimation(idleAnimationState)
         }
       } catch (error) {
         console.error('Failed to load routes:', error)
@@ -89,74 +109,78 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
     return () => {
       cancelled = true
     }
-  }, [entries, selectedYear, reloadTrigger])
+  }, [entries, selectedYear])
 
   useEffect(() => {
     return () => {
       if (animationRef.current) {
-        clearInterval(animationRef.current)
+        cancelAnimationFrame(animationRef.current)
       }
     }
   }, [])
 
   const startAnimation = () => {
-    if (routes.length === 0) return
+    if (animationRoutes.length === 0) return
 
     if (animationRef.current) {
-      clearInterval(animationRef.current)
+      cancelAnimationFrame(animationRef.current)
     }
 
-    setIsPlaying(true)
-    setCurrentTimeIndex(0)
+    const routeCount = animationRoutes.length
+    const animateRoute = (routeIndex: number, routeStartedAt: number) => {
+      animationRef.current = requestAnimationFrame((timestamp) => {
+        const elapsed = timestamp - routeStartedAt
+        const cameraProgress = clamp(elapsed / CAMERA_INTERPOLATION_MS)
+        const routeProgress = clamp(
+          (elapsed - CAMERA_INTERPOLATION_MS * ARROW_START_CAMERA_PROGRESS) / ROUTE_TRAVEL_MS
+        )
 
-    animationRef.current = setInterval(() => {
-      setCurrentTimeIndex(prev => {
-        if (prev >= routes.length - 1) {
-          setIsPlaying(false)
-          if (animationRef.current) clearInterval(animationRef.current)
-          return prev
+        setAnimation({
+          isPlaying: true,
+          routeIndex,
+          cameraProgress,
+          routeProgress,
+        })
+
+        if (elapsed < ROUTE_TOTAL_MS) {
+          animateRoute(routeIndex, routeStartedAt)
+          return
         }
-        return prev + 1
+
+        if (routeIndex < routeCount - 1) {
+          animateRoute(routeIndex + 1, timestamp)
+          return
+        }
+
+        setAnimation({
+          isPlaying: false,
+          routeIndex,
+          cameraProgress: 1,
+          routeProgress: 1,
+        })
       })
-    }, 1000)
+    }
+
+    setAnimation({
+      isPlaying: true,
+      routeIndex: 0,
+      cameraProgress: 0,
+      routeProgress: 0,
+    })
+    animateRoute(0, performance.now())
   }
 
   const stopAnimation = () => {
-    setIsPlaying(false)
     if (animationRef.current) {
-      clearInterval(animationRef.current)
+      cancelAnimationFrame(animationRef.current)
     }
+    setAnimation(prev => ({
+      ...prev,
+      isPlaying: false,
+    }))
   }
 
-  const resetAnimation = () => {
-    stopAnimation()
-    setCurrentTimeIndex(0)
-  }
-
-  const handleClearSelectedYearMetadata = async () => {
-    if (!selectedYear) return
-    const confirmation = window.confirm(
-      `Clear mapping metadata for ${selectedYear}? This will remove route prep for that year and reload the map.`
-    )
-    if (!confirmation) return
-
-    try {
-      setLoading(true)
-      const selectedYearEntryIds = entries
-        .filter(entry => new Date(entry.timestamp).getFullYear() === selectedYear)
-        .map(entry => entry.id)
-
-      await clearMappingMetadataForEntries(selectedYearEntryIds)
-      setReloadTrigger(prev => prev + 1)
-    } catch (error) {
-      console.error('Failed to clear selected year metadata:', error)
-      alert('Failed to clear mapping metadata. Please try again.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  const displayRoutes = isPlaying ? routes.slice(0, currentTimeIndex + 1) : routes
+  const displayRoutes = animation.isPlaying ? animationRoutes.slice(0, animation.routeIndex + 1) : routes
 
   if (loading) {
     return (
@@ -175,14 +199,14 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
             <p className="text-sm text-gray-600">
               {routes.length === 0
                 ? 'No route segments for this year yet'
-                : isPlaying
-                  ? `Playing route ${currentTimeIndex + 1} of ${routes.length}`
+                : animation.isPlaying
+                  ? `${animation.routeProgress > 0 ? 'Traveling' : 'Framing'} route ${animation.routeIndex + 1} of ${animationRoutes.length}`
                   : `${routes.length} derived route segments ready`}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {!isPlaying ? (
-              <Button onClick={startAnimation} disabled={routes.length === 0}>
+            {!animation.isPlaying ? (
+              <Button onClick={startAnimation} disabled={animationRoutes.length === 0}>
                 Play
               </Button>
             ) : (
@@ -190,29 +214,6 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
                 Pause
               </Button>
             )}
-            <Button onClick={resetAnimation} variant="secondary">
-              Reset
-            </Button>
-            <Button
-              onClick={() => {
-                setRoutes([])
-                setCurrentTimeIndex(0)
-                setIsPlaying(false)
-                setReloadTrigger(prev => prev + 1)
-              }}
-              variant="secondary"
-              size="sm"
-            >
-              Reload
-            </Button>
-            <Button
-              onClick={handleClearSelectedYearMetadata}
-              variant="danger"
-              size="sm"
-              disabled={!selectedYear}
-            >
-              Clear Prep
-            </Button>
           </div>
         </div>
       </Card>
@@ -230,13 +231,18 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             />
 
-            <FitMapToRoutes routes={displayRoutes} />
+            <MapCameraController
+              routes={routes}
+              displayRoutes={displayRoutes}
+              animation={animation}
+            />
 
-            {displayRoutes.map(route => (
+            {displayRoutes.map((route, index) => (
               <RouteLayer
                 key={route.id}
                 route={route}
-                isAnimated={isPlaying}
+                mode={animation.isPlaying && index === animation.routeIndex ? 'active' : 'complete'}
+                progress={animation.isPlaying && index === animation.routeIndex ? animation.routeProgress : 1}
               />
             ))}
           </MapContainer>
@@ -255,6 +261,7 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
             <p>Drives: {routes.filter(route => route.travelMethod === 'DRIVE').length}</p>
             <p>Connectors: {routes.filter(route => route.kind === 'GAP').length}</p>
             <p>Errands: {routes.filter(route => route.classification === 'ERRAND_STOP').length}</p>
+            <p>Returns: {routes.filter(route => route.classification === 'ERRAND_RETURN').length}</p>
             <p>Pass-throughs: {routes.filter(route => route.classification === 'DRIVE_THROUGH').length}</p>
           </div>
 
@@ -265,7 +272,7 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
                   {index + 1}. {route.fromLabel} to {route.toLabel}
                 </div>
                 <div className="text-gray-600">
-                  {formatTravelMethod(route.travelMethod)} · {formatQuality(route.quality)} · {formatClassification(route.classification)}
+                  {formatTravelMethod(route.travelMethod)} - {formatQuality(route.quality)} - {formatClassification(route.classification)}
                 </div>
                 {route.warnings.length > 0 && (
                   <div className="mt-1 text-yellow-700">
@@ -318,35 +325,69 @@ async function generateRouteGeometry(segment: RouteSegment) {
   }
 }
 
-interface FitMapToRoutesProps {
+interface MapCameraControllerProps {
   routes: RenderedRouteSegment[]
+  displayRoutes: RenderedRouteSegment[]
+  animation: RouteAnimationState
 }
 
-function FitMapToRoutes({ routes }: FitMapToRoutesProps) {
+function MapCameraController({ routes, displayRoutes, animation }: MapCameraControllerProps) {
   const map = useMap()
+  const transitionKeyRef = useRef('')
+  const startBoundsRef = useRef<L.LatLngBounds | null>(null)
+  const targetBoundsRef = useRef<L.LatLngBounds | null>(null)
 
   useEffect(() => {
-    const coordinates = routes.flatMap(route => getLatLngCoordinates(route.geometry))
-    if (coordinates.length === 0) return
+    if (animation.isPlaying) return
 
-    if (coordinates.length === 1) {
-      map.setView(coordinates[0], 6)
-      return
+    transitionKeyRef.current = ''
+    startBoundsRef.current = null
+    targetBoundsRef.current = null
+
+    const bounds = getBoundsForRoutes(routes)
+    if (!bounds) return
+
+    map.fitBounds(bounds, { padding: CAMERA_PADDING })
+  }, [animation.isPlaying, map, routes])
+
+  useEffect(() => {
+    if (!animation.isPlaying) return
+
+    const route = displayRoutes[displayRoutes.length - 1]
+    const targetBounds = route ? getBoundsForRoute(route) : null
+    if (!targetBounds) return
+
+    const transitionKey = `${animation.routeIndex}:${route.id}`
+    if (transitionKeyRef.current !== transitionKey) {
+      transitionKeyRef.current = transitionKey
+      startBoundsRef.current = map.getBounds()
+      targetBoundsRef.current = targetBounds
     }
 
-    const bounds = L.latLngBounds(coordinates)
-    map.fitBounds(bounds, { padding: [20, 20] })
-  }, [routes, map])
+    if (!startBoundsRef.current || !targetBoundsRef.current) return
+
+    const interpolatedBounds = interpolateBounds(
+      startBoundsRef.current,
+      targetBoundsRef.current,
+      animation.cameraProgress
+    )
+
+    map.fitBounds(interpolatedBounds, {
+      animate: false,
+      padding: CAMERA_PADDING,
+    })
+  }, [animation, displayRoutes, map])
 
   return null
 }
 
 interface RouteLayerProps {
   route: RenderedRouteSegment
-  isAnimated: boolean
+  mode: 'complete' | 'active'
+  progress: number
 }
 
-function RouteLayer({ route, isAnimated }: RouteLayerProps) {
+function RouteLayer({ route, mode, progress }: RouteLayerProps) {
   const coordinates = getLatLngCoordinates(route.geometry)
 
   if (coordinates.length === 0) return null
@@ -354,18 +395,48 @@ function RouteLayer({ route, isAnimated }: RouteLayerProps) {
   const origin = coordinates[0]
   const destination = coordinates[coordinates.length - 1]
   const routeColor = getRouteColor(route)
+  const routeProgress = getRouteProgress(coordinates, progress)
+  const isActive = mode === 'active'
 
   return (
     <>
-      <Polyline
-        positions={coordinates}
-        pathOptions={{
-          color: routeColor,
-          weight: route.kind === 'GAP' ? 2 : route.quality === 'ROUGH' ? 2 : 3,
-          opacity: isAnimated ? 1 : route.quality === 'ROUGH' ? 0.55 : 0.75,
-          dashArray: route.kind === 'GAP' ? '3 6' : route.quality === 'ROUGH' ? '6 6' : route.quality === 'PARTIAL' ? '4 4' : undefined,
-        }}
-      />
+      {isActive ? (
+        <>
+          {routeProgress.remaining.length >= 2 && (
+            <Polyline
+              positions={routeProgress.remaining}
+              pathOptions={{
+                ...getRoutePathOptions(route, routeColor),
+                opacity: 0.25,
+              }}
+            />
+          )}
+
+          {routeProgress.traveled.length >= 2 && (
+            <Polyline
+              positions={routeProgress.traveled}
+              pathOptions={{
+                ...getRoutePathOptions(route, routeColor),
+                opacity: getRouteFinalOpacity(route),
+              }}
+            />
+          )}
+
+          {progress > 0 && progress < 1 && (
+            <Marker
+              position={routeProgress.position}
+              icon={createArrowIcon(routeProgress.bearing)}
+              interactive={false}
+              zIndexOffset={1000}
+            />
+          )}
+        </>
+      ) : (
+        <Polyline
+          positions={coordinates}
+          pathOptions={getRoutePathOptions(route, routeColor)}
+        />
+      )}
 
       <Marker position={origin}>
         <Popup>
@@ -406,8 +477,233 @@ function getLatLngCoordinates(geometry: any): [number, number][] {
   return []
 }
 
+function getAnimationRoutes(routes: RenderedRouteSegment[]): RenderedRouteSegment[] {
+  return routes.reduce<RenderedRouteSegment[]>((animationRoutes, route) => {
+    const previousRoute = animationRoutes[animationRoutes.length - 1]
+    if (previousRoute && shouldCollapseAnimationRoute(previousRoute, route)) {
+      return animationRoutes
+    }
+
+    animationRoutes.push(route)
+    return animationRoutes
+  }, [])
+}
+
+function shouldCollapseAnimationRoute(
+  previousRoute: RenderedRouteSegment,
+  route: RenderedRouteSegment
+): boolean {
+  if (previousRoute.travelMethod !== 'DRIVE' || route.travelMethod !== 'DRIVE') return false
+
+  const includesDriveThrough =
+    previousRoute.classification === 'DRIVE_THROUGH' ||
+    route.classification === 'DRIVE_THROUGH'
+  if (!includesDriveThrough) return false
+
+  return (
+    coordsAreAnimationClose(previousRoute.coords.origin, route.coords.origin) &&
+    coordsAreAnimationClose(previousRoute.coords.destination, route.coords.destination)
+  )
+}
+
+function coordsAreAnimationClose(a: [number, number], b: [number, number]): boolean {
+  return Math.abs(a[0] - b[0]) <= 0.001 && Math.abs(a[1] - b[1]) <= 0.001
+}
+
+function getBoundsForRoutes(routes: RenderedRouteSegment[]): L.LatLngBounds | null {
+  const coordinates = routes.flatMap(route => getLatLngCoordinates(route.geometry))
+  return getBoundsForCoordinates(coordinates)
+}
+
+function getBoundsForRoute(route: RenderedRouteSegment): L.LatLngBounds | null {
+  return getBoundsForCoordinates(getLatLngCoordinates(route.geometry))
+}
+
+function getBoundsForCoordinates(coordinates: [number, number][]): L.LatLngBounds | null {
+  if (coordinates.length === 0) return null
+
+  const bounds = L.latLngBounds(coordinates)
+  if (bounds.getNorth() === bounds.getSouth() && bounds.getEast() === bounds.getWest()) {
+    const center = bounds.getCenter()
+    return L.latLngBounds(
+      [center.lat - 0.25, center.lng - 0.25],
+      [center.lat + 0.25, center.lng + 0.25]
+    )
+  }
+
+  return bounds
+}
+
+function interpolateBounds(
+  startBounds: L.LatLngBounds,
+  targetBounds: L.LatLngBounds,
+  progress: number
+): L.LatLngBounds {
+  const amount = clamp(progress)
+  return L.latLngBounds(
+    [
+      interpolate(startBounds.getSouth(), targetBounds.getSouth(), amount),
+      interpolate(startBounds.getWest(), targetBounds.getWest(), amount),
+    ],
+    [
+      interpolate(startBounds.getNorth(), targetBounds.getNorth(), amount),
+      interpolate(startBounds.getEast(), targetBounds.getEast(), amount),
+    ]
+  )
+}
+
+interface RouteProgress {
+  traveled: [number, number][]
+  remaining: [number, number][]
+  position: [number, number]
+  bearing: number
+}
+
+function getRouteProgress(coordinates: [number, number][], progress: number): RouteProgress {
+  const amount = clamp(progress)
+  const first = coordinates[0]
+  const last = coordinates[coordinates.length - 1]
+
+  if (coordinates.length <= 1 || amount <= 0) {
+    return {
+      traveled: [first],
+      remaining: coordinates,
+      position: first,
+      bearing: coordinates.length > 1 ? getBearing(first, coordinates[1]) : 0,
+    }
+  }
+
+  if (amount >= 1) {
+    return {
+      traveled: coordinates,
+      remaining: [last],
+      position: last,
+      bearing: getBearing(coordinates[coordinates.length - 2], last),
+    }
+  }
+
+  const totalDistance = getRouteDistance(coordinates)
+  if (totalDistance === 0) {
+    return {
+      traveled: coordinates,
+      remaining: [last],
+      position: last,
+      bearing: 0,
+    }
+  }
+
+  const targetDistance = totalDistance * amount
+  const traveled: [number, number][] = [first]
+  let distanceSoFar = 0
+
+  for (let index = 0; index < coordinates.length - 1; index += 1) {
+    const start = coordinates[index]
+    const end = coordinates[index + 1]
+    const segmentDistance = getLatLngDistance(start, end)
+
+    if (distanceSoFar + segmentDistance >= targetDistance) {
+      const segmentProgress = segmentDistance === 0
+        ? 0
+        : (targetDistance - distanceSoFar) / segmentDistance
+      const position = interpolateLatLng(start, end, segmentProgress)
+
+      traveled.push(position)
+      return {
+        traveled,
+        remaining: [position, ...coordinates.slice(index + 1)],
+        position,
+        bearing: getBearing(start, end),
+      }
+    }
+
+    distanceSoFar += segmentDistance
+    traveled.push(end)
+  }
+
+  return {
+    traveled: coordinates,
+    remaining: [last],
+    position: last,
+    bearing: getBearing(coordinates[coordinates.length - 2], last),
+  }
+}
+
+function getRouteDistance(coordinates: [number, number][]): number {
+  return coordinates.reduce((distance, coordinate, index) => {
+    if (index === 0) return distance
+    return distance + getLatLngDistance(coordinates[index - 1], coordinate)
+  }, 0)
+}
+
+function getLatLngDistance(start: [number, number], end: [number, number]): number {
+  return L.latLng(start).distanceTo(L.latLng(end))
+}
+
+function interpolateLatLng(
+  start: [number, number],
+  end: [number, number],
+  progress: number
+): [number, number] {
+  const amount = clamp(progress)
+  return [
+    interpolate(start[0], end[0], amount),
+    interpolate(start[1], end[1], amount),
+  ]
+}
+
+function getBearing(start: [number, number], end: [number, number]): number {
+  const bearing = turf.bearing(
+    turf.point([start[1], start[0]]),
+    turf.point([end[1], end[0]])
+  )
+  return Number.isFinite(bearing) ? bearing : 0
+}
+
+function getRoutePathOptions(route: RouteSegment, routeColor: string): L.PathOptions {
+  return {
+    color: routeColor,
+    weight: route.kind === 'GAP' ? 2 : route.quality === 'ROUGH' ? 2 : 3,
+    opacity: getRouteFinalOpacity(route),
+  }
+}
+
+function getRouteFinalOpacity(route: RouteSegment): number {
+  return route.kind === 'GAP' || route.quality !== 'PREPPED' ? 0.75 : 0.9
+}
+
+function createArrowIcon(bearing: number): L.DivIcon {
+  const rotation = bearing - 90
+
+  return L.divIcon({
+    className: 'travel-route-arrow',
+    html: `
+      <div style="
+        width: 0;
+        height: 0;
+        border-top: 7px solid transparent;
+        border-bottom: 7px solid transparent;
+        border-left: 18px solid #2563eb;
+        transform: rotate(${rotation}deg);
+        transform-origin: 9px 7px;
+        filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.45));
+      "></div>
+    `,
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
+  })
+}
+
+function interpolate(start: number, end: number, progress: number): number {
+  return start + (end - start) * clamp(progress)
+}
+
+function clamp(value: number): number {
+  if (!Number.isFinite(value)) return 0
+  return Math.min(1, Math.max(0, value))
+}
+
 function getRouteColor(route: RouteSegment): string {
-  if (route.kind === 'GAP') return '#ad3416'
+  if (route.kind === 'GAP') return '#b93416'
   if (route.quality === 'ROUGH') return '#6b7280'
   if (route.quality === 'PARTIAL') return '#f59e0b'
   if (route.travelMethod === 'FLIGHT') return '#2563eb'
@@ -431,6 +727,8 @@ function formatClassification(classification: RouteSegment['classification']): s
   switch (classification) {
     case 'ERRAND_STOP':
       return 'Errand stop'
+    case 'ERRAND_RETURN':
+      return 'Errand return'
     case 'DRIVE_THROUGH':
       return 'Pass-through'
     case 'OVERNIGHT_STAY':

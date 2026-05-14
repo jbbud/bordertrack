@@ -39,7 +39,6 @@ export class TravelDatabase extends Dexie {
        * Mapping metadata for visualization
        * - Primary key: entryId (references TravelEntry.id)
        * - travelMethod: indexed for filtering by transport type
-       * - confidence: indexed for data quality filtering
        * - source: indexed for data origin tracking
        */
       mappingMetadata: "entryId, travelMethod, confidence, source",
@@ -68,6 +67,18 @@ export class TravelDatabase extends Dexie {
       // No data migration needed for empty tables
       // Existing entries remain unchanged
     });
+
+    // Version 3: Drop the obsolete confidence index from mapping metadata
+    this.version(3).stores({
+      entries: "id, timestamp, type",
+      mappingMetadata: "entryId, travelMethod, source",
+      legacyTotals: "id, [location.country+location.state], createdAt",
+      yearMetadata: "year, updatedAt",
+    }).upgrade(async (tx) => {
+      await tx.table("mappingMetadata").toCollection().modify((metadata: MappingMetadata & { confidence?: unknown }) => {
+        delete metadata.confidence;
+      });
+    });
   }
 }
 
@@ -76,6 +87,13 @@ export class TravelDatabase extends Dexie {
  * Use this throughout the app to access the database
  */
 export const db = new TravelDatabase();
+
+export function stripMappingMetadataConfidence(
+  metadata: MappingMetadata & { confidence?: unknown }
+): MappingMetadata {
+  const { confidence: _confidence, ...cleanMetadata } = metadata;
+  return cleanMetadata;
+}
 
 /**
  * Helper: Get all entries sorted chronologically (ascending)
@@ -176,14 +194,15 @@ export async function countEntries(): Promise<number> {
  * Get mapping metadata for a specific entry
  */
 export async function getMappingMetadata(entryId: string): Promise<MappingMetadata | undefined> {
-  return db.mappingMetadata.get(entryId);
+  const metadata = await db.mappingMetadata.get(entryId);
+  return metadata ? stripMappingMetadataConfidence(metadata) : undefined;
 }
 
 /**
  * Set or update mapping metadata for an entry
  */
 export async function setMappingMetadata(metadata: MappingMetadata): Promise<void> {
-  return db.mappingMetadata.put(metadata);
+  return db.mappingMetadata.put(stripMappingMetadataConfidence(metadata));
 }
 
 /**
@@ -197,7 +216,8 @@ export async function deleteMappingMetadata(entryId: string): Promise<void> {
  * Get all mapping metadata with optional filtering
  */
 export async function getAllMappingMetadata(): Promise<MappingMetadata[]> {
-  return db.mappingMetadata.toArray();
+  const allMetadata = await db.mappingMetadata.toArray();
+  return allMetadata.map(stripMappingMetadataConfidence);
 }
 
 /**
@@ -227,14 +247,8 @@ export async function deleteOrphanMappingMetadata(existingEntryIds: string[]): P
  * Get mapping metadata by travel method
  */
 export async function getMappingMetadataByMethod(method: string): Promise<MappingMetadata[]> {
-  return db.mappingMetadata.where('travelMethod').equals(method).toArray();
-}
-
-/**
- * Get mapping metadata by confidence level
- */
-export async function getMappingMetadataByConfidence(confidence: string): Promise<MappingMetadata[]> {
-  return db.mappingMetadata.where('confidence').equals(confidence).toArray();
+  const allMetadata = await db.mappingMetadata.where('travelMethod').equals(method).toArray();
+  return allMetadata.map(stripMappingMetadataConfidence);
 }
 
 /**
