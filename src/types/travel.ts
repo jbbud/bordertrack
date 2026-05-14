@@ -70,6 +70,7 @@ export type RouteSegmentQuality = 'PREPPED' | 'PARTIAL' | 'ROUGH';
 export type RouteSegmentClassification =
   | 'OVERNIGHT_STAY'
   | 'ERRAND_STOP'
+  | 'ERRAND_RETURN'
   | 'DRIVE_THROUGH'
   | 'SAME_DAY_STOP'
   | 'TERMINAL_STAY';
@@ -92,7 +93,6 @@ export interface MappingMetadata {
   homebaseCoords?: [number, number]; // Coordinates for a selected homebase location
   pathGeometry?: string; // GeoJSON string of the route (saved after API fetch)
   label?: string; // e.g., "Flight UA123" or "I-95 Roadtrip"
-  confidence: 'HIGH' | 'MEDIUM' | 'LOW'; // Data quality indicator
   source: 'USER_INPUT' | 'DEFAULT_CENTROID' | 'LEGACY_SEED'; // How this data was obtained
   lastUpdated: string; // ISO timestamp of last modification
   // Temporary storage for UI state (not persisted long-term)
