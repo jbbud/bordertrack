@@ -16,7 +16,7 @@ import {
   WORLD_PLACEHOLDER_COORDS,
 } from './centroids'
 import { getLocationDisplayName } from './locations'
-import { isOvernightStay } from './timeCalc'
+import { isEffectiveOvernightStay } from './timeCalc'
 
 type Coord = [number, number]
 type StayAnchorSource = 'HOMEBASE' | 'AIRPORT' | 'CENTROID' | 'FALLBACK'
@@ -100,7 +100,8 @@ export function buildRouteSegments({
       index > 1 ? sortedEntries[index - 2] : undefined,
       index > 0 ? sortedEntries[index - 1] : undefined,
       entry,
-      index < sortedEntries.length - 1 ? sortedEntries[index + 1] : undefined
+      index < sortedEntries.length - 1 ? sortedEntries[index + 1] : undefined,
+      metadataByEntryId
     )
   ))
 
@@ -364,7 +365,7 @@ function getRouteEndpoints({
     if (
       previousEntry &&
       !hasCustomOriginInput &&
-      !isOvernightStay(previousEntry, entry) &&
+      !isEffectiveOvernightStay(previousEntry, entry, previousMetadata) &&
       previousMetadata?.travelMethod === 'FLIGHT' &&
       isUsableCoord(previousMetadata.coords.destination)
     ) {
@@ -382,7 +383,7 @@ function getRouteEndpoints({
     if (
       nextEntry &&
       !hasCustomDestinationInput &&
-      !isOvernightStay(entry, nextEntry) &&
+      !isEffectiveOvernightStay(entry, nextEntry, entryMetadata) &&
       nextMetadata?.travelMethod === 'FLIGHT' &&
       isUsableCoord(nextMetadata.coords.origin)
     ) {
@@ -487,7 +488,11 @@ function shouldCreateConnector(
   anchor: StayAnchor,
   classification: RouteSegmentClassification | undefined
 ): boolean {
-  if (classification === 'DRIVE_THROUGH' || classification === 'ERRAND_STOP') {
+  if (
+    classification === 'DRIVE_THROUGH' ||
+    classification === 'ERRAND_STOP' ||
+    classification === 'ERRAND_RETURN'
+  ) {
     return false
   }
 
@@ -693,7 +698,7 @@ function getAirportStayAnchor(
 
   if (
     nextEntry &&
-    !isOvernightStay(entry, nextEntry) &&
+    !isEffectiveOvernightStay(entry, nextEntry, metadata) &&
     nextMetadata?.travelMethod === 'FLIGHT' &&
     isUsableCoord(nextMetadata.coords.origin)
   ) {
@@ -733,25 +738,44 @@ function classifyDestinationStop(
   previousPreviousEntry: TravelEntry | undefined,
   previousEntry: TravelEntry | undefined,
   currentEntry: TravelEntry,
-  nextEntry: TravelEntry | undefined
+  nextEntry: TravelEntry | undefined,
+  metadataByEntryId: Map<string, MappingMetadata>
 ): RouteSegmentClassification {
+  const previousStayIsOvernight = previousEntry
+    ? isEffectiveOvernightStay(
+      previousEntry,
+      currentEntry,
+      metadataByEntryId.get(previousEntry.id)
+    )
+    : false
+
   if (
     previousPreviousEntry &&
     previousEntry &&
     areSameLocation(previousPreviousEntry.location, currentEntry.location) &&
-    !isOvernightStay(previousEntry, currentEntry)
+    !previousStayIsOvernight
   ) {
     return 'ERRAND_RETURN'
   }
 
   if (!nextEntry) return 'TERMINAL_STAY'
 
-  if (isOvernightStay(currentEntry, nextEntry)) {
-    return 'OVERNIGHT_STAY'
+  const currentStayIsOvernight = isEffectiveOvernightStay(
+    currentEntry,
+    nextEntry,
+    metadataByEntryId.get(currentEntry.id)
+  )
+
+  if (
+    previousEntry &&
+    areSameLocation(previousEntry.location, nextEntry.location) &&
+    !currentStayIsOvernight
+  ) {
+    return 'ERRAND_STOP'
   }
 
-  if (previousEntry && areSameLocation(previousEntry.location, nextEntry.location)) {
-    return 'ERRAND_STOP'
+  if (currentStayIsOvernight) {
+    return 'OVERNIGHT_STAY'
   }
 
   if (previousEntry && nextEntry) {
