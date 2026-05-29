@@ -79,6 +79,12 @@ export type RouteGeometryMode = 'GREAT_CIRCLE' | 'DRIVING' | 'STRAIGHT';
 
 export type RouteSegmentKind = 'TRAVEL' | 'GAP';
 
+export interface HomebaseStop {
+  id: string;
+  label: string;
+  coords: [number, number]; // [latitude, longitude]
+}
+
 /**
  * Mapping metadata for visualization
  * Extends travel entries with geographical coordinates and route information
@@ -91,6 +97,7 @@ export interface MappingMetadata {
     destination: [number, number]; // [latitude, longitude]
   };
   homebaseCoords?: [number, number]; // Coordinates for a selected homebase location
+  additionalHomebases?: HomebaseStop[]; // Ordered overnight stops after the primary homebase
   pathGeometry?: string; // GeoJSON string of the route (saved after API fetch)
   label?: string; // e.g., "Flight UA123" or "I-95 Roadtrip"
   source: 'USER_INPUT' | 'DEFAULT_CENTROID' | 'LEGACY_SEED'; // How this data was obtained
