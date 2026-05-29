@@ -79,6 +79,8 @@ export type RouteGeometryMode = 'GREAT_CIRCLE' | 'DRIVING' | 'STRAIGHT';
 
 export type RouteSegmentKind = 'TRAVEL' | 'GAP';
 
+export type StayIntentOverride = 'OVERNIGHT' | 'SAME_DAY';
+
 export interface HomebaseStop {
   id: string;
   label: string;
@@ -98,6 +100,7 @@ export interface MappingMetadata {
   };
   homebaseCoords?: [number, number]; // Coordinates for a selected homebase location
   additionalHomebases?: HomebaseStop[]; // Ordered overnight stops after the primary homebase
+  stayIntentOverride?: StayIntentOverride; // Manual correction for overnight/same-day classification
   pathGeometry?: string; // GeoJSON string of the route (saved after API fetch)
   label?: string; // e.g., "Flight UA123" or "I-95 Roadtrip"
   source: 'USER_INPUT' | 'DEFAULT_CENTROID' | 'LEGACY_SEED'; // How this data was obtained
