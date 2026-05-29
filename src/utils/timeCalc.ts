@@ -3,9 +3,221 @@
  * Helper functions for converting, calculating, and formatting time durations
  */
 
-import { TimeBreakdown, TravelEntry } from '../types/travel'
+import {
+  Location,
+  MappingMetadata,
+  StayIntentOverride,
+  TimeBreakdown,
+  TravelEntry,
+} from '../types/travel'
+import { STATE_ABBREVIATIONS, getStateName } from './locations'
 
 const OVERNIGHT_MINUTES_AFTER_MIDNIGHT = 4 * 60
+
+const US_STATE_TIME_ZONES: Record<string, string> = {
+  AL: 'America/Chicago',
+  AK: 'America/Anchorage',
+  AZ: 'America/Phoenix',
+  AR: 'America/Chicago',
+  CA: 'America/Los_Angeles',
+  CO: 'America/Denver',
+  CT: 'America/New_York',
+  DE: 'America/New_York',
+  FL: 'America/New_York',
+  GA: 'America/New_York',
+  HI: 'Pacific/Honolulu',
+  ID: 'America/Denver',
+  IL: 'America/Chicago',
+  IN: 'America/New_York',
+  IA: 'America/Chicago',
+  KS: 'America/Chicago',
+  KY: 'America/New_York',
+  LA: 'America/Chicago',
+  ME: 'America/New_York',
+  MD: 'America/New_York',
+  MA: 'America/New_York',
+  MI: 'America/New_York',
+  MN: 'America/Chicago',
+  MS: 'America/Chicago',
+  MO: 'America/Chicago',
+  MT: 'America/Denver',
+  NE: 'America/Chicago',
+  NV: 'America/Los_Angeles',
+  NH: 'America/New_York',
+  NJ: 'America/New_York',
+  NM: 'America/Denver',
+  NY: 'America/New_York',
+  NC: 'America/New_York',
+  ND: 'America/Chicago',
+  OH: 'America/New_York',
+  OK: 'America/Chicago',
+  OR: 'America/Los_Angeles',
+  PA: 'America/New_York',
+  RI: 'America/New_York',
+  SC: 'America/New_York',
+  SD: 'America/Chicago',
+  TN: 'America/Chicago',
+  TX: 'America/Chicago',
+  UT: 'America/Denver',
+  VT: 'America/New_York',
+  VA: 'America/New_York',
+  WA: 'America/Los_Angeles',
+  WV: 'America/New_York',
+  WI: 'America/Chicago',
+  WY: 'America/Denver',
+  DC: 'America/New_York',
+  PR: 'America/Puerto_Rico',
+}
+
+interface ZonedDateTimeParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+}
+
+function getRuntimeTimeZone(): string | undefined {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone
+}
+
+function isUnitedStates(location: Location): boolean {
+  const country = location.country.trim().toLowerCase().replace(/\./g, '')
+  return (
+    country === 'united states' ||
+    country === 'united states of america' ||
+    country === 'usa' ||
+    country === 'us'
+  )
+}
+
+function getStateAbbreviationForLocation(location: Location): string | undefined {
+  const state = location.state?.trim()
+  if (!state) return undefined
+
+  if (state.length === 2) {
+    const abbreviation = state.toUpperCase()
+    return getStateName(abbreviation) ? abbreviation : undefined
+  }
+
+  return Object.entries(STATE_ABBREVIATIONS)
+    .find(([stateName]) => stateName.toLowerCase() === state.toLowerCase())?.[1]
+}
+
+export function getLocationTimeZone(location: Location): string | undefined {
+  if (isUnitedStates(location)) {
+    const stateAbbreviation = getStateAbbreviationForLocation(location)
+    if (stateAbbreviation) {
+      return US_STATE_TIME_ZONES[stateAbbreviation] || getRuntimeTimeZone()
+    }
+  }
+
+  return getRuntimeTimeZone()
+}
+
+function getZonedDateTimeParts(date: Date, timeZone?: string): ZonedDateTimeParts {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  })
+
+  const values = Object.fromEntries(
+    formatter.formatToParts(date)
+      .filter(part => part.type !== 'literal')
+      .map(part => [part.type, Number(part.value)])
+  )
+
+  return {
+    year: values.year,
+    month: values.month,
+    day: values.day,
+    hour: values.hour,
+    minute: values.minute,
+    second: values.second,
+  }
+}
+
+function addOneCalendarDay(parts: ZonedDateTimeParts): Pick<ZonedDateTimeParts, 'year' | 'month' | 'day'> {
+  const nextDate = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1))
+  return {
+    year: nextDate.getUTCFullYear(),
+    month: nextDate.getUTCMonth() + 1,
+    day: nextDate.getUTCDate(),
+  }
+}
+
+function zonedDateTimeToUtc(parts: ZonedDateTimeParts, timeZone?: string): number {
+  if (!timeZone) {
+    return new Date(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second
+    ).getTime()
+  }
+
+  const targetAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second
+  )
+  let utc = targetAsUtc
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const actualParts = getZonedDateTimeParts(new Date(utc), timeZone)
+    const actualAsUtc = Date.UTC(
+      actualParts.year,
+      actualParts.month - 1,
+      actualParts.day,
+      actualParts.hour,
+      actualParts.minute,
+      actualParts.second
+    )
+    utc += targetAsUtc - actualAsUtc
+  }
+
+  return utc
+}
+
+function isUsableStayCoord(coords?: [number, number]): boolean {
+  if (!coords) return false
+  const [lat, lng] = coords
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  )
+}
+
+function hasExplicitHomebaseStay(metadata?: MappingMetadata): boolean {
+  return Boolean(
+    metadata?.addressInputs?.homebase.trim() ||
+    isUsableStayCoord(metadata?.homebaseCoords) ||
+    metadata?.additionalHomebases?.some(homebase => isUsableStayCoord(homebase.coords))
+  )
+}
+
+function resolveStayIntentOverride(override?: StayIntentOverride): boolean | undefined {
+  if (override === 'OVERNIGHT') return true
+  if (override === 'SAME_DAY') return false
+  return undefined
+}
 
 /**
  * Determine if a stay at a location was overnight.
@@ -16,26 +228,48 @@ const OVERNIGHT_MINUTES_AFTER_MIDNIGHT = 4 * 60
  * @returns True if the stay crossed midnight and lasted at least four hours after midnight
  */
 export function isOvernightStay(currentEntry: TravelEntry, nextEntry?: TravelEntry): boolean {
+  return isLocationTimeOvernightStay(currentEntry, nextEntry)
+}
+
+export function isLocationTimeOvernightStay(currentEntry: TravelEntry, nextEntry?: TravelEntry): boolean {
   if (!nextEntry) return true // Assume overnight if no next entry
   
   const currDate = new Date(currentEntry.timestamp)
   const nextDate = new Date(nextEntry.timestamp)
   if (nextDate.getTime() <= currDate.getTime()) return false
   
-  // Get the local calendar date for each timestamp
-  const currDay = currDate.toLocaleDateString()
-  const nextDay = nextDate.toLocaleDateString()
+  const timeZone = getLocationTimeZone(currentEntry.location)
+  const currParts = getZonedDateTimeParts(currDate, timeZone)
+  const nextParts = getZonedDateTimeParts(nextDate, timeZone)
+  const currDay = `${currParts.year}-${currParts.month}-${currParts.day}`
+  const nextDay = `${nextParts.year}-${nextParts.month}-${nextParts.day}`
   
   if (currDay === nextDay) return false
 
-  const firstMidnightAfterArrival = new Date(currDate)
-  firstMidnightAfterArrival.setHours(24, 0, 0, 0)
+  const nextLocalDate = addOneCalendarDay(currParts)
+  const firstMidnightAfterArrival = zonedDateTimeToUtc({
+    ...nextLocalDate,
+    hour: 0,
+    minute: 0,
+    second: 0,
+  }, timeZone)
 
   const minutesAfterMidnight = Math.floor(
-    (nextDate.getTime() - firstMidnightAfterArrival.getTime()) / (1000 * 60)
+    (nextDate.getTime() - firstMidnightAfterArrival) / (1000 * 60)
   )
 
   return minutesAfterMidnight >= OVERNIGHT_MINUTES_AFTER_MIDNIGHT
+}
+
+export function isEffectiveOvernightStay(
+  currentEntry: TravelEntry,
+  nextEntry?: TravelEntry,
+  metadata?: MappingMetadata
+): boolean {
+  const overriddenIntent = resolveStayIntentOverride(metadata?.stayIntentOverride)
+  if (overriddenIntent !== undefined) return overriddenIntent
+  if (hasExplicitHomebaseStay(metadata)) return true
+  return isLocationTimeOvernightStay(currentEntry, nextEntry)
 }
 
 /**

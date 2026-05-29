@@ -5,11 +5,10 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { Card, Button, Input, Modal } from '../ui'
-import { TravelEntry, MappingMetadata, TravelMethod, HomebaseStop } from '../../types/travel'
+import { TravelEntry, MappingMetadata, TravelMethod, HomebaseStop, StayIntentOverride } from '../../types/travel'
 import { getMappingMetadata, setMappingMetadata, getYearMetadata, setYearMetadata, clearMappingMetadataForEntries, deleteYearMetadata } from '../../db/schema'
 import { getLocationDisplayName } from '../../utils/locations'
-import { formatTimestampForDisplay } from '../../utils/timeCalc'
-import { isOvernightStay } from '../../utils/timeCalc'
+import { formatTimestampForDisplay, isEffectiveOvernightStay } from '../../utils/timeCalc'
 import { geocodeLocation } from '../../utils/geocoding'
 import { areSameLocation, coordsAreClose, getAvailableTravelYears, getMappableTravelEntries, isUsableCoord } from '../../utils/routeSegments'
 
@@ -147,6 +146,45 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
     }
   }
 
+  const handleStayIntentOverrideChange = async (entryId: string, stayIntentOverride: StayIntentOverride) => {
+    try {
+      const existingMetadata = await getMappingMetadata(entryId)
+      if (!existingMetadata) return
+
+      const addressInputs = {
+        origin: existingMetadata.addressInputs?.origin || '',
+        destination: existingMetadata.addressInputs?.destination || '',
+        homebase: existingMetadata.addressInputs?.homebase || '',
+      }
+      const metadataForUpdate: MappingMetadata = { ...existingMetadata }
+
+      if (stayIntentOverride === 'SAME_DAY') {
+        delete metadataForUpdate.homebaseCoords
+        delete metadataForUpdate.additionalHomebases
+        addressInputs.homebase = ''
+      }
+
+      const updatedMetadata: MappingMetadata = {
+        ...metadataForUpdate,
+        stayIntentOverride,
+        addressInputs,
+        lastUpdated: new Date().toISOString()
+      }
+
+      await setMappingMetadata(updatedMetadata)
+
+      setEntriesWithMetadata(prev =>
+        prev.map(entry =>
+          entry.id === entryId
+            ? { ...entry, metadata: updatedMetadata }
+            : entry
+        )
+      )
+    } catch (error) {
+      console.error('Failed to update stay intent:', error)
+    }
+  }
+
   const handleCoordsChange = async (entryId: string, type: 'origin' | 'destination', coords: [number, number]) => {
     try {
       const existingMetadata = await getMappingMetadata(entryId)
@@ -242,6 +280,7 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
       const updatedMetadata: MappingMetadata = {
         ...existingMetadata,
         homebaseCoords: coords,
+        stayIntentOverride: 'OVERNIGHT',
         addressInputs: {
           origin: existingMetadata.addressInputs?.origin || '',
           destination: existingMetadata.addressInputs?.destination || '',
@@ -290,6 +329,7 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
       }
       const updatedMetadata: MappingMetadata = {
         ...existingMetadata,
+        stayIntentOverride: 'OVERNIGHT',
         additionalHomebases: [
           ...(existingMetadata.additionalHomebases || []),
           newHomebase,
@@ -539,6 +579,7 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
               onAdditionalHomebaseMove={handleAdditionalHomebaseMove}
               geocodingInProgress={geocodingInProgress}
               onAddressInputsChange={handleAddressInputsChange}
+              onStayIntentOverrideChange={handleStayIntentOverrideChange}
             />
           ))}
         </div>
@@ -560,9 +601,10 @@ interface EntryEnrichmentCardProps {
   onAdditionalHomebaseMove: (entryId: string, homebaseId: string, direction: -1 | 1) => void
   geocodingInProgress: Record<string, boolean>
   onAddressInputsChange: (entryId: string, inputs: AddressInputs) => void
+  onStayIntentOverrideChange: (entryId: string, stayIntentOverride: StayIntentOverride) => void
 }
 
-function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, onCoordsChange, onGeocode, onHomebaseGeocode, onAdditionalHomebaseGeocode, onAdditionalHomebaseRemove, onAdditionalHomebaseMove, geocodingInProgress, onAddressInputsChange }: EntryEnrichmentCardProps) {
+function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, onCoordsChange, onGeocode, onHomebaseGeocode, onAdditionalHomebaseGeocode, onAdditionalHomebaseRemove, onAdditionalHomebaseMove, geocodingInProgress, onAddressInputsChange, onStayIntentOverrideChange }: EntryEnrichmentCardProps) {
   const locationName = getLocationDisplayName(entry.location)
   const previousEntry = index > 0 ? allEntries[index - 1] : undefined
   const previousLocationName = previousEntry ? getLocationDisplayName(previousEntry.location) : 'Year start'
@@ -619,6 +661,7 @@ function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, o
           geocodingInProgress={geocodingInProgress}
           addressInputs={entry.metadata.addressInputs}
           onAddressInputsChange={onAddressInputsChange}
+          onStayIntentOverrideChange={onStayIntentOverrideChange}
           currentEntry={entry}
           previousEntry={previousEntry}
           nextEntry={index < allEntries.length - 1 ? allEntries[index + 1] : undefined}
@@ -646,6 +689,7 @@ interface CoordinateInputsProps {
   geocodingInProgress: Record<string, boolean>
   addressInputs?: AddressInputs
   onAddressInputsChange: (entryId: string, inputs: AddressInputs) => void
+  onStayIntentOverrideChange: (entryId: string, stayIntentOverride: StayIntentOverride) => void
   currentEntry: EntryWithMetadata
   previousEntry?: EntryWithMetadata
   nextEntry?: EntryWithMetadata
@@ -669,6 +713,7 @@ function CoordinateInputs({
   geocodingInProgress,
   addressInputs,
   onAddressInputsChange,
+  onStayIntentOverrideChange,
   currentEntry,
   previousEntry,
   nextEntry,
@@ -681,11 +726,13 @@ function CoordinateInputs({
     homebase: ''
   })
   const [additionalHomebaseInput, setAdditionalHomebaseInput] = useState('')
-  const [showHomebase, setShowHomebase] = useState(addressInputs?.homebase ? true : isOvernightStay(currentEntry, nextEntry))
+  const [showHomebase, setShowHomebase] = useState(
+    isEffectiveOvernightStay(currentEntry, nextEntry, currentEntry.metadata)
+  )
   const [showDriveThroughDestination, setShowDriveThroughDestination] = useState(false)
   const initializedRef = useRef(false)
   const previousPreviousEntry = index > 1 ? allEntries[index - 2] : undefined
-  const isCurrentStayOvernight = isOvernightStay(currentEntry, nextEntry)
+  const isCurrentStayOvernight = isEffectiveOvernightStay(currentEntry, nextEntry, currentEntry.metadata)
   const isErrandStop = Boolean(
     previousEntry &&
     nextEntry &&
@@ -695,7 +742,7 @@ function CoordinateInputs({
   const isErrandReturn = Boolean(
     previousPreviousEntry &&
     previousEntry &&
-    !isOvernightStay(previousEntry, currentEntry) &&
+    !isEffectiveOvernightStay(previousEntry, currentEntry, previousEntry.metadata) &&
     areSameLocation(previousPreviousEntry.location, currentEntry.location)
   )
 
@@ -740,7 +787,7 @@ function CoordinateInputs({
         destination: '',
         homebase: ''
       })
-      setShowHomebase(addressInputs?.homebase ? true : isOvernightStay(currentEntry, nextEntry))
+      setShowHomebase(isEffectiveOvernightStay(currentEntry, nextEntry, currentEntry.metadata))
       initializedRef.current = true
     }
   }, []) // Empty dependency array - only run once on mount
@@ -758,10 +805,17 @@ function CoordinateInputs({
 
   // Update showHomebase when overnight status changes (but not addressInputs)
   useEffect(() => {
-    if (initializedRef.current && !addressInputs?.homebase) {
-      setShowHomebase(isOvernightStay(currentEntry, nextEntry))
+    if (initializedRef.current) {
+      setShowHomebase(isEffectiveOvernightStay(currentEntry, nextEntry, currentEntry.metadata))
     }
-  }, [currentEntry, nextEntry, addressInputs?.homebase])
+  }, [
+    currentEntry,
+    nextEntry,
+    addressInputs?.homebase,
+    currentEntry.metadata?.homebaseCoords,
+    currentEntry.metadata?.stayIntentOverride,
+    additionalHomebases,
+  ])
 
   // Auto-fill drive origin/destination on mount and when travel method or homebase coords update
   useEffect(() => {
@@ -892,6 +946,15 @@ function CoordinateInputs({
     setAdditionalHomebaseInput('')
   }
 
+  const handleStayIntentOverride = (stayIntentOverride: StayIntentOverride) => {
+    setShowHomebase(stayIntentOverride === 'OVERNIGHT')
+    if (stayIntentOverride === 'SAME_DAY') {
+      setLocalAddressInputs(prev => ({ ...prev, homebase: '' }))
+      setAdditionalHomebaseInput('')
+    }
+    onStayIntentOverrideChange(entryId, stayIntentOverride)
+  }
+
   return (
     <div className="space-y-4">
       {/* Homebase Location Input */}
@@ -1005,9 +1068,9 @@ function CoordinateInputs({
               </p>
             )}
           </div>
-          {!isOvernightStay(currentEntry, previousEntry) && (
+          {nextEntry && (
             <Button
-              onClick={() => setShowHomebase(false)}
+              onClick={() => handleStayIntentOverride('SAME_DAY')}
               variant="secondary"
               size="sm"
               className="mt-2"
@@ -1022,7 +1085,7 @@ function CoordinateInputs({
             ⏱️ This appears to be a same-day visit
           </p>
           <Button
-            onClick={() => setShowHomebase(true)}
+            onClick={() => handleStayIntentOverride('OVERNIGHT')}
             variant="secondary"
             size="sm"
             className="mt-2"
