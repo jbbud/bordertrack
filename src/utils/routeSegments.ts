@@ -20,6 +20,7 @@ import { isOvernightStay } from './timeCalc'
 
 type Coord = [number, number]
 type StayAnchorSource = 'HOMEBASE' | 'AIRPORT' | 'CENTROID' | 'FALLBACK'
+type StayAnchorRole = 'arrival' | 'departure'
 
 interface AnchorCoords {
   coords: Coord
@@ -29,6 +30,12 @@ interface AnchorCoords {
 interface StayAnchor {
   coords: Coord
   source: StayAnchorSource
+}
+
+interface HomebasePoint {
+  id: string
+  label: string
+  coords: Coord
 }
 
 interface BuildRouteSegmentsOptions {
@@ -120,9 +127,9 @@ export function buildRouteSegments({
     const fromAnchor = startsFromYearStart
       ? { coords: yearMetadata!.startingCoords!, source: 'HOMEBASE' as const }
       : fromEntry
-        ? getStayAnchor(index - 1, sortedEntries, metadataByEntryId, classifications, fromAnchorWarnings)
-        : getStayAnchor(index, sortedEntries, metadataByEntryId, classifications, fromAnchorWarnings)
-    const toAnchor = getStayAnchor(index, sortedEntries, metadataByEntryId, classifications, toAnchorWarnings)
+        ? getStayAnchor(index - 1, sortedEntries, metadataByEntryId, classifications, fromAnchorWarnings, 'departure')
+        : getStayAnchor(index, sortedEntries, metadataByEntryId, classifications, fromAnchorWarnings, 'arrival')
+    const toAnchor = getStayAnchor(index, sortedEntries, metadataByEntryId, classifications, toAnchorWarnings, 'arrival')
 
     const travelMethod = entryMetadata?.travelMethod || inferDefaultTravelMethod(toEntry, fromEntry)
     const metadataOriginIsUsable = isUsableCoord(entryMetadata?.coords.origin)
@@ -155,6 +162,8 @@ export function buildRouteSegments({
       classification,
       fromAnchor: fromAnchor.coords,
       toAnchor: toAnchor.coords,
+      fromAnchorSource: fromAnchor.source,
+      toAnchorSource: toAnchor.source,
       metadataOriginIsUsable,
       metadataDestinationIsUsable,
     })
@@ -249,6 +258,14 @@ export function buildRouteSegments({
         ],
       }))
     }
+
+    segments.push(...createInternalHomebaseSegments({
+      entry: toEntry,
+      metadata: entryMetadata,
+      locationLabel: toLabel,
+      fromEntry,
+      startsFromYearStart: false,
+    }))
   }
 
   return segments
@@ -262,6 +279,8 @@ function getRouteEndpoints({
   classification,
   fromAnchor,
   toAnchor,
+  fromAnchorSource,
+  toAnchorSource,
   metadataOriginIsUsable,
   metadataDestinationIsUsable,
 }: {
@@ -272,6 +291,8 @@ function getRouteEndpoints({
   classification: RouteSegmentClassification
   fromAnchor: Coord
   toAnchor: Coord
+  fromAnchorSource: StayAnchorSource
+  toAnchorSource: StayAnchorSource
   metadataOriginIsUsable: boolean
   metadataDestinationIsUsable: boolean
 }): RouteEndpoints {
@@ -335,6 +356,11 @@ function getRouteEndpoints({
       return { origin, destination, warnings }
     }
 
+    if (!hasCustomOriginInput && fromAnchorSource === 'HOMEBASE' && !coordsAreClose(origin, fromAnchor)) {
+      warnings.push('Using the prior stay/homebase point as the drive origin.')
+      origin = fromAnchor
+    }
+
     if (
       previousEntry &&
       !hasCustomOriginInput &&
@@ -346,6 +372,11 @@ function getRouteEndpoints({
         warnings.push(`Using ${getLocationDisplayName(previousEntry.location)}'s arrival airport as the drive origin.`)
       }
       origin = previousMetadata.coords.destination
+    }
+
+    if (!hasCustomDestinationInput && toAnchorSource === 'HOMEBASE' && !coordsAreClose(destination, toAnchor)) {
+      warnings.push('Using the first stay/homebase point as the drive destination.')
+      destination = toAnchor
     }
 
     if (
@@ -409,6 +440,49 @@ function createGapSegment({
   }
 }
 
+function createInternalHomebaseSegments({
+  entry,
+  metadata,
+  locationLabel,
+  fromEntry,
+  startsFromYearStart,
+}: {
+  entry: TravelEntry
+  metadata?: MappingMetadata
+  locationLabel: string
+  fromEntry?: TravelEntry
+  startsFromYearStart: boolean
+}): RouteSegment[] {
+  const homebases = getHomebasePoints(metadata, locationLabel)
+  if (homebases.length < 2) return []
+
+  const segments: RouteSegment[] = []
+  for (let index = 1; index < homebases.length; index += 1) {
+    const previousHomebase = homebases[index - 1]
+    const nextHomebase = homebases[index]
+
+    if (coordsAreClose(previousHomebase.coords, nextHomebase.coords)) continue
+
+    segments.push(createGapSegment({
+      id: `gap:homebase:${entry.id}:${previousHomebase.id}:${nextHomebase.id}:${index}`,
+      fromEntry,
+      toEntry: entry,
+      fromLocation: entry.location,
+      toLocation: entry.location,
+      fromLabel: previousHomebase.label,
+      toLabel: nextHomebase.label,
+      origin: previousHomebase.coords,
+      destination: nextHomebase.coords,
+      startsFromYearStart,
+      warnings: [
+        `Inferred in-location drive route between overnight homebases in ${locationLabel}.`,
+      ],
+    }))
+  }
+
+  return segments
+}
+
 function shouldCreateConnector(
   anchor: StayAnchor,
   classification: RouteSegmentClassification | undefined
@@ -445,20 +519,55 @@ function hasSpecificErrandDestination(metadata: MappingMetadata | undefined): bo
   return Boolean(metadata.addressInputs?.destination?.trim())
 }
 
+function getHomebasePoints(metadata: MappingMetadata | undefined, locationLabel: string): HomebasePoint[] {
+  const homebases: HomebasePoint[] = []
+
+  if (isUsableCoord(metadata?.homebaseCoords)) {
+    homebases.push({
+      id: 'primary',
+      label: metadata.addressInputs?.homebase?.trim() || `${locationLabel} homebase`,
+      coords: metadata.homebaseCoords,
+    })
+  }
+
+  for (const homebase of metadata?.additionalHomebases || []) {
+    if (!isUsableCoord(homebase.coords)) continue
+    homebases.push({
+      id: homebase.id,
+      label: homebase.label.trim() || `${locationLabel} homebase ${homebases.length + 1}`,
+      coords: homebase.coords,
+    })
+  }
+
+  return homebases
+}
+
+function getHomebaseAnchor(
+  metadata: MappingMetadata | undefined,
+  role: StayAnchorRole,
+  locationLabel: string
+): HomebasePoint | undefined {
+  const homebases = getHomebasePoints(metadata, locationLabel)
+  if (homebases.length === 0) return undefined
+  return role === 'departure' ? homebases[homebases.length - 1] : homebases[0]
+}
+
 function getStayAnchor(
   entryIndex: number,
   entries: TravelEntry[],
   metadataByEntryId: Map<string, MappingMetadata>,
   classifications: RouteSegmentClassification[],
-  warnings: string[]
+  warnings: string[],
+  role: StayAnchorRole = 'arrival'
 ): StayAnchor {
   const entry = entries[entryIndex]
   const metadata = metadataByEntryId.get(entry.id)
   const classification = classifications[entryIndex]
+  const homebaseAnchor = getHomebaseAnchor(metadata, role, getLocationDisplayName(entry.location))
 
-  if (isUsableCoord(metadata?.homebaseCoords)) {
+  if (homebaseAnchor) {
     return {
-      coords: metadata.homebaseCoords,
+      coords: homebaseAnchor.coords,
       source: 'HOMEBASE',
     }
   }
@@ -474,7 +583,7 @@ function getStayAnchor(
   }
 
   if (classification === 'OVERNIGHT_STAY' || classification === 'TERMINAL_STAY') {
-    const knownHomebase = getKnownHomebaseForLocation(entryIndex, entries, metadataByEntryId)
+    const knownHomebase = getKnownHomebaseForLocation(entryIndex, entries, metadataByEntryId, role)
     if (knownHomebase) {
       return {
         coords: knownHomebase,
@@ -498,21 +607,25 @@ function getStayAnchor(
 function getKnownHomebaseForLocation(
   entryIndex: number,
   entries: TravelEntry[],
-  metadataByEntryId: Map<string, MappingMetadata>
+  metadataByEntryId: Map<string, MappingMetadata>,
+  role: StayAnchorRole
 ): Coord | undefined {
   const entry = entries[entryIndex]
+  const locationLabel = getLocationDisplayName(entry.location)
 
   for (let index = entryIndex - 1; index >= 0; index -= 1) {
     const metadata = metadataByEntryId.get(entries[index].id)
-    if (areSameLocation(entries[index].location, entry.location) && isUsableCoord(metadata?.homebaseCoords)) {
-      return metadata.homebaseCoords
+    const homebaseAnchor = getHomebaseAnchor(metadata, role, locationLabel)
+    if (areSameLocation(entries[index].location, entry.location) && homebaseAnchor) {
+      return homebaseAnchor.coords
     }
   }
 
   for (let index = entryIndex + 1; index < entries.length; index += 1) {
     const metadata = metadataByEntryId.get(entries[index].id)
-    if (areSameLocation(entries[index].location, entry.location) && isUsableCoord(metadata?.homebaseCoords)) {
-      return metadata.homebaseCoords
+    const homebaseAnchor = getHomebaseAnchor(metadata, role, locationLabel)
+    if (areSameLocation(entries[index].location, entry.location) && homebaseAnchor) {
+      return homebaseAnchor.coords
     }
   }
 
@@ -529,12 +642,17 @@ function getLinkedErrandHomebase(
   const currentEntry = entries[entryIndex]
   const linkedStayEntry = entries[entryIndex - 2]
   const linkedStayMetadata = metadataByEntryId.get(linkedStayEntry.id)
+  const linkedStayHomebase = getHomebaseAnchor(
+    linkedStayMetadata,
+    'arrival',
+    getLocationDisplayName(linkedStayEntry.location)
+  )
 
   if (
     areSameLocation(currentEntry.location, linkedStayEntry.location) &&
-    isUsableCoord(linkedStayMetadata?.homebaseCoords)
+    linkedStayHomebase
   ) {
-    return linkedStayMetadata.homebaseCoords
+    return linkedStayHomebase.coords
   }
 
   return undefined

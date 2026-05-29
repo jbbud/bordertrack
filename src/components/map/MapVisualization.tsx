@@ -16,12 +16,27 @@ import { buildRouteSegments } from '../../utils/routeSegments'
 import * as turf from '@turf/turf'
 import L from 'leaflet'
 
+const LEAFLET_MARKER_ICON_RETINA_URL = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png'
+const LEAFLET_MARKER_ICON_URL = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png'
+const LEAFLET_MARKER_SHADOW_URL = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png'
+
 // Fix for default markers in react-leaflet
 delete (L.Icon.Default.prototype as any)._getIconUrl
 L.Icon.Default.mergeOptions({
-  iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png',
-  iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png',
+  iconRetinaUrl: LEAFLET_MARKER_ICON_RETINA_URL,
+  iconUrl: LEAFLET_MARKER_ICON_URL,
+  shadowUrl: LEAFLET_MARKER_SHADOW_URL,
+})
+
+const visitedLocationIcon = L.icon({
+  iconRetinaUrl: LEAFLET_MARKER_ICON_RETINA_URL,
+  iconUrl: LEAFLET_MARKER_ICON_URL,
+  shadowUrl: LEAFLET_MARKER_SHADOW_URL,
+  iconSize: [16, 26],
+  iconAnchor: [8, 26],
+  popupAnchor: [1, -22],
+  shadowSize: [26, 26],
+  shadowAnchor: [8, 26],
 })
 
 interface MapVisualizationProps {
@@ -522,7 +537,7 @@ function RouteLayer({ route, mode, progress, frameTimestamp }: RouteLayerProps) 
         />
       )}
 
-      <Marker position={origin}>
+      <Marker position={origin} icon={visitedLocationIcon}>
         <Popup>
           <div className="text-sm">
             <strong>{route.fromLabel}</strong><br />
@@ -532,7 +547,7 @@ function RouteLayer({ route, mode, progress, frameTimestamp }: RouteLayerProps) 
         </Popup>
       </Marker>
 
-      <Marker position={destination}>
+      <Marker position={destination} icon={visitedLocationIcon}>
         <Popup>
           <div className="text-sm">
             <strong>{route.toLabel}</strong><br />
