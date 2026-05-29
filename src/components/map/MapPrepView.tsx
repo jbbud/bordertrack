@@ -5,7 +5,7 @@
 
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { Card, Button, Input, Modal } from '../ui'
-import { TravelEntry, MappingMetadata, TravelMethod } from '../../types/travel'
+import { TravelEntry, MappingMetadata, TravelMethod, HomebaseStop } from '../../types/travel'
 import { getMappingMetadata, setMappingMetadata, getYearMetadata, setYearMetadata, clearMappingMetadataForEntries, deleteYearMetadata } from '../../db/schema'
 import { getLocationDisplayName } from '../../utils/locations'
 import { formatTimestampForDisplay } from '../../utils/timeCalc'
@@ -19,6 +19,12 @@ interface MapPrepViewProps {
 
 interface EntryWithMetadata extends TravelEntry {
   metadata?: MappingMetadata
+}
+
+type AddressInputs = NonNullable<MappingMetadata['addressInputs']>
+
+function createHomebaseStopId(): string {
+  return `homebase-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 export function MapPrepView({ entries }: MapPrepViewProps) {
@@ -115,7 +121,7 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
     }
   }
 
-  const handleAddressInputsChange = async (entryId: string, inputs: { origin: string; destination: string; homebase: string }) => {
+  const handleAddressInputsChange = async (entryId: string, inputs: AddressInputs) => {
     try {
       const existingMetadata = await getMappingMetadata(entryId)
       if (!existingMetadata) return
@@ -257,6 +263,110 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
       alert('Geocoding failed. Please try again.')
     } finally {
       setGeocodingInProgress(prev => ({ ...prev, [key]: false }))
+    }
+  }
+
+  const handleAdditionalHomebaseGeocode = async (entryId: string, label: string) => {
+    const trimmedLabel = label.trim()
+    if (!trimmedLabel) return
+
+    const key = `${entryId}-additional-homebase`
+    setGeocodingInProgress(prev => ({ ...prev, [key]: true }))
+
+    try {
+      const coords = await geocodeLocation(trimmedLabel, false)
+      if (!coords) {
+        alert(`Could not find coordinates for: ${trimmedLabel}`)
+        return
+      }
+
+      const existingMetadata = await getMappingMetadata(entryId)
+      if (!existingMetadata) return
+
+      const newHomebase: HomebaseStop = {
+        id: createHomebaseStopId(),
+        label: trimmedLabel,
+        coords,
+      }
+      const updatedMetadata: MappingMetadata = {
+        ...existingMetadata,
+        additionalHomebases: [
+          ...(existingMetadata.additionalHomebases || []),
+          newHomebase,
+        ],
+        lastUpdated: new Date().toISOString()
+      }
+
+      await setMappingMetadata(updatedMetadata)
+      setEntriesWithMetadata(prev =>
+        prev.map(entry =>
+          entry.id === entryId
+            ? { ...entry, metadata: updatedMetadata }
+            : entry
+        )
+      )
+    } catch (error) {
+      console.error('Additional homebase geocoding failed:', error)
+      alert('Geocoding failed. Please try again.')
+    } finally {
+      setGeocodingInProgress(prev => ({ ...prev, [key]: false }))
+    }
+  }
+
+  const handleAdditionalHomebaseRemove = async (entryId: string, homebaseId: string) => {
+    try {
+      const existingMetadata = await getMappingMetadata(entryId)
+      if (!existingMetadata) return
+
+      const updatedMetadata: MappingMetadata = {
+        ...existingMetadata,
+        additionalHomebases: (existingMetadata.additionalHomebases || [])
+          .filter(homebase => homebase.id !== homebaseId),
+        lastUpdated: new Date().toISOString()
+      }
+
+      await setMappingMetadata(updatedMetadata)
+      setEntriesWithMetadata(prev =>
+        prev.map(entry =>
+          entry.id === entryId
+            ? { ...entry, metadata: updatedMetadata }
+            : entry
+        )
+      )
+    } catch (error) {
+      console.error('Failed to remove additional homebase:', error)
+    }
+  }
+
+  const handleAdditionalHomebaseMove = async (entryId: string, homebaseId: string, direction: -1 | 1) => {
+    try {
+      const existingMetadata = await getMappingMetadata(entryId)
+      if (!existingMetadata) return
+
+      const additionalHomebases = [...(existingMetadata.additionalHomebases || [])]
+      const currentIndex = additionalHomebases.findIndex(homebase => homebase.id === homebaseId)
+      const nextIndex = currentIndex + direction
+      if (currentIndex < 0 || nextIndex < 0 || nextIndex >= additionalHomebases.length) return
+
+      const [homebase] = additionalHomebases.splice(currentIndex, 1)
+      additionalHomebases.splice(nextIndex, 0, homebase)
+
+      const updatedMetadata: MappingMetadata = {
+        ...existingMetadata,
+        additionalHomebases,
+        lastUpdated: new Date().toISOString()
+      }
+
+      await setMappingMetadata(updatedMetadata)
+      setEntriesWithMetadata(prev =>
+        prev.map(entry =>
+          entry.id === entryId
+            ? { ...entry, metadata: updatedMetadata }
+            : entry
+        )
+      )
+    } catch (error) {
+      console.error('Failed to reorder additional homebase:', error)
     }
   }
 
@@ -424,6 +534,9 @@ export function MapPrepView({ entries }: MapPrepViewProps) {
               onCoordsChange={handleCoordsChange}
               onGeocode={handleGeocode}
               onHomebaseGeocode={handleHomebaseGeocode}
+              onAdditionalHomebaseGeocode={handleAdditionalHomebaseGeocode}
+              onAdditionalHomebaseRemove={handleAdditionalHomebaseRemove}
+              onAdditionalHomebaseMove={handleAdditionalHomebaseMove}
               geocodingInProgress={geocodingInProgress}
               onAddressInputsChange={handleAddressInputsChange}
             />
@@ -442,11 +555,14 @@ interface EntryEnrichmentCardProps {
   onCoordsChange: (entryId: string, type: 'origin' | 'destination', coords: [number, number]) => void
   onGeocode: (entryId: string, type: 'origin' | 'destination', input: string, isAirport: boolean) => void
   onHomebaseGeocode: (entryId: string, homebase: string) => void
+  onAdditionalHomebaseGeocode: (entryId: string, label: string) => void
+  onAdditionalHomebaseRemove: (entryId: string, homebaseId: string) => void
+  onAdditionalHomebaseMove: (entryId: string, homebaseId: string, direction: -1 | 1) => void
   geocodingInProgress: Record<string, boolean>
-  onAddressInputsChange: (entryId: string, inputs: { origin: string; destination: string; homebase: string }) => void
+  onAddressInputsChange: (entryId: string, inputs: AddressInputs) => void
 }
 
-function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, onCoordsChange, onGeocode, onHomebaseGeocode, geocodingInProgress, onAddressInputsChange }: EntryEnrichmentCardProps) {
+function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, onCoordsChange, onGeocode, onHomebaseGeocode, onAdditionalHomebaseGeocode, onAdditionalHomebaseRemove, onAdditionalHomebaseMove, geocodingInProgress, onAddressInputsChange }: EntryEnrichmentCardProps) {
   const locationName = getLocationDisplayName(entry.location)
   const previousEntry = index > 0 ? allEntries[index - 1] : undefined
   const previousLocationName = previousEntry ? getLocationDisplayName(previousEntry.location) : 'Year start'
@@ -493,9 +609,13 @@ function EntryEnrichmentCard({ entry, index, allEntries, onTravelMethodChange, o
           travelMethod={entry.metadata.travelMethod}
           coords={entry.metadata.coords}
           homebaseCoords={entry.metadata.homebaseCoords}
+          additionalHomebases={entry.metadata.additionalHomebases || []}
           onCoordsChange={onCoordsChange}
           onGeocode={onGeocode}
           onHomebaseGeocode={onHomebaseGeocode}
+          onAdditionalHomebaseGeocode={onAdditionalHomebaseGeocode}
+          onAdditionalHomebaseRemove={onAdditionalHomebaseRemove}
+          onAdditionalHomebaseMove={onAdditionalHomebaseMove}
           geocodingInProgress={geocodingInProgress}
           addressInputs={entry.metadata.addressInputs}
           onAddressInputsChange={onAddressInputsChange}
@@ -516,16 +636,16 @@ interface CoordinateInputsProps {
   travelMethod: TravelMethod
   coords: { origin: [number, number]; destination: [number, number] }
   homebaseCoords?: [number, number]
+  additionalHomebases: HomebaseStop[]
   onCoordsChange: (entryId: string, type: 'origin' | 'destination', coords: [number, number]) => void
   onGeocode: (entryId: string, type: 'origin' | 'destination', input: string, isAirport: boolean) => void
   onHomebaseGeocode: (entryId: string, homebase: string) => void
+  onAdditionalHomebaseGeocode: (entryId: string, label: string) => void
+  onAdditionalHomebaseRemove: (entryId: string, homebaseId: string) => void
+  onAdditionalHomebaseMove: (entryId: string, homebaseId: string, direction: -1 | 1) => void
   geocodingInProgress: Record<string, boolean>
-  addressInputs?: {
-    origin: string
-    destination: string
-    homebase: string
-  }
-  onAddressInputsChange: (entryId: string, inputs: { origin: string; destination: string; homebase: string }) => void
+  addressInputs?: AddressInputs
+  onAddressInputsChange: (entryId: string, inputs: AddressInputs) => void
   currentEntry: EntryWithMetadata
   previousEntry?: EntryWithMetadata
   nextEntry?: EntryWithMetadata
@@ -533,12 +653,34 @@ interface CoordinateInputsProps {
   index: number
 }
 
-function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoords, onCoordsChange, onGeocode, onHomebaseGeocode, geocodingInProgress, addressInputs, onAddressInputsChange, currentEntry, previousEntry, nextEntry, allEntries, index }: CoordinateInputsProps) {
+function CoordinateInputs({
+  entryId,
+  location,
+  travelMethod,
+  coords,
+  homebaseCoords,
+  additionalHomebases,
+  onCoordsChange,
+  onGeocode,
+  onHomebaseGeocode,
+  onAdditionalHomebaseGeocode,
+  onAdditionalHomebaseRemove,
+  onAdditionalHomebaseMove,
+  geocodingInProgress,
+  addressInputs,
+  onAddressInputsChange,
+  currentEntry,
+  previousEntry,
+  nextEntry,
+  allEntries,
+  index
+}: CoordinateInputsProps) {
   const [localAddressInputs, setLocalAddressInputs] = useState(addressInputs || {
     origin: '',
     destination: '',
     homebase: ''
   })
+  const [additionalHomebaseInput, setAdditionalHomebaseInput] = useState('')
   const [showHomebase, setShowHomebase] = useState(addressInputs?.homebase ? true : isOvernightStay(currentEntry, nextEntry))
   const [showDriveThroughDestination, setShowDriveThroughDestination] = useState(false)
   const initializedRef = useRef(false)
@@ -557,9 +699,16 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
     areSameLocation(previousPreviousEntry.location, currentEntry.location)
   )
 
-  const getExactHomebaseCoords = (entry?: EntryWithMetadata): [number, number] | undefined => (
+  const getPrimaryHomebaseCoords = (entry?: EntryWithMetadata): [number, number] | undefined => (
     isUsableCoord(entry?.metadata?.homebaseCoords) ? entry.metadata.homebaseCoords : undefined
   )
+
+  const getLastHomebaseCoords = (entry?: EntryWithMetadata): [number, number] | undefined => {
+    const primaryHomebaseCoords = getPrimaryHomebaseCoords(entry)
+    const usableAdditionalHomebases = (entry?.metadata?.additionalHomebases || [])
+      .filter(homebase => isUsableCoord(homebase.coords))
+    return usableAdditionalHomebases[usableAdditionalHomebases.length - 1]?.coords || primaryHomebaseCoords
+  }
 
   const findPreviousFlightArrivalCoords = (): [number, number] | undefined => {
     if (
@@ -623,10 +772,10 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
 
     const previousArrivalCoords = findPreviousFlightArrivalCoords()
     const nextDepartureAirportCoords = findNextFlightOriginCoords()
-    const previousHomebaseCoords = getExactHomebaseCoords(previousEntry)
-    const currentHomebaseCoords = getExactHomebaseCoords(currentEntry)
-    const nextHomebaseCoords = getExactHomebaseCoords(nextEntry)
-    const linkedErrandHomebaseCoords = getExactHomebaseCoords(previousPreviousEntry)
+    const previousHomebaseCoords = getLastHomebaseCoords(previousEntry)
+    const currentHomebaseCoords = getPrimaryHomebaseCoords(currentEntry)
+    const nextHomebaseCoords = getPrimaryHomebaseCoords(nextEntry)
+    const linkedErrandHomebaseCoords = getPrimaryHomebaseCoords(previousPreviousEntry)
 
     if (isErrandStop) {
       const originAutoFillCoords = previousHomebaseCoords
@@ -737,6 +886,12 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
     onHomebaseGeocode(entryId, localAddressInputs.homebase)
   }
 
+  const handleAdditionalHomebaseGeocode = () => {
+    if (!additionalHomebaseInput.trim() || !homebaseCoords) return
+    onAdditionalHomebaseGeocode(entryId, additionalHomebaseInput)
+    setAdditionalHomebaseInput('')
+  }
+
   return (
     <div className="space-y-4">
       {/* Homebase Location Input */}
@@ -770,6 +925,86 @@ function CoordinateInputs({ entryId, location, travelMethod, coords, homebaseCoo
               📍 Homebase Coordinates: {homebaseCoords[0].toFixed(4)}, {homebaseCoords[1].toFixed(4)}
             </div>
           )}
+          <div className="mt-4 rounded border border-gray-200 bg-gray-50 p-3">
+            <div className="mb-3">
+              <p className="text-sm font-medium text-gray-800">Additional overnight homebases</p>
+              <p className="text-xs text-gray-500">
+                Add overnight stops in the order you stayed there. The map will infer drive routes between them.
+              </p>
+            </div>
+
+            {additionalHomebases.length > 0 && (
+              <div className="mb-3 space-y-2">
+                {additionalHomebases.map((homebase, homebaseIndex) => (
+                  <div
+                    key={homebase.id}
+                    className="flex flex-col gap-2 rounded border border-gray-200 bg-white p-2 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-gray-900">
+                        {homebaseIndex + 2}. {homebase.label}
+                      </p>
+                      <p className="text-xs text-gray-500">
+                        {homebase.coords[0].toFixed(4)}, {homebase.coords[1].toFixed(4)}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 gap-2">
+                      <Button
+                        onClick={() => onAdditionalHomebaseMove(entryId, homebase.id, -1)}
+                        disabled={homebaseIndex === 0}
+                        variant="secondary"
+                        size="sm"
+                      >
+                        Up
+                      </Button>
+                      <Button
+                        onClick={() => onAdditionalHomebaseMove(entryId, homebase.id, 1)}
+                        disabled={homebaseIndex === additionalHomebases.length - 1}
+                        variant="secondary"
+                        size="sm"
+                      >
+                        Down
+                      </Button>
+                      <Button
+                        onClick={() => onAdditionalHomebaseRemove(entryId, homebase.id)}
+                        variant="danger"
+                        size="sm"
+                      >
+                        Remove
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                type="text"
+                placeholder="Next overnight stop"
+                value={additionalHomebaseInput}
+                onChange={(e) => setAdditionalHomebaseInput(e.target.value)}
+                className="flex-1"
+              />
+              <Button
+                onClick={handleAdditionalHomebaseGeocode}
+                disabled={
+                  !homebaseCoords ||
+                  !additionalHomebaseInput.trim() ||
+                  geocodingInProgress[`${entryId}-additional-homebase`]
+                }
+                variant="secondary"
+                size="sm"
+              >
+                {geocodingInProgress[`${entryId}-additional-homebase`] ? 'Finding...' : 'Find & Add'}
+              </Button>
+            </div>
+            {!homebaseCoords && (
+              <p className="mt-2 text-xs text-gray-500">
+                Find the primary homebase before adding more overnight stops.
+              </p>
+            )}
+          </div>
           {!isOvernightStay(currentEntry, previousEntry) && (
             <Button
               onClick={() => setShowHomebase(false)}
