@@ -95,8 +95,19 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
   const [loading, setLoading] = useState(false)
   const [animation, setAnimation] = useState<RouteAnimationState>(idleAnimationState)
   const animationRef = useRef<number>()
+  const animationRunIdRef = useRef(0)
+  const animationRoutesRef = useRef<RenderedRouteSegment[]>([])
+  const animationStateRef = useRef<RouteAnimationState>(idleAnimationState)
   const cameraTimingsRef = useRef<Record<string, RouteCameraTiming>>({})
   const animationRoutes = useMemo(() => getAnimationRoutes(routes), [routes])
+
+  useEffect(() => {
+    animationRoutesRef.current = animationRoutes
+  }, [animationRoutes])
+
+  useEffect(() => {
+    animationStateRef.current = animation
+  }, [animation])
 
   useEffect(() => {
     let cancelled = false
@@ -128,8 +139,10 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
 
         if (!cancelled) {
           setRoutes(renderedRoutes.filter(route => route.geometry))
+          animationRunIdRef.current += 1
           if (animationRef.current) {
             cancelAnimationFrame(animationRef.current)
+            animationRef.current = undefined
           }
           cameraTimingsRef.current = {}
           setAnimation(idleAnimationState)
@@ -152,89 +165,150 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
 
   useEffect(() => {
     return () => {
+      animationRunIdRef.current += 1
       if (animationRef.current) {
         cancelAnimationFrame(animationRef.current)
       }
     }
   }, [])
 
-  const startAnimation = () => {
+  const scheduleRouteFrame = useCallback((routeIndex: number, routeStartedAt: number, runId: number) => {
+    animationRef.current = requestAnimationFrame((timestamp) => {
+      if (runId !== animationRunIdRef.current) return
+
+      const animationRoutes = animationRoutesRef.current
+      const routeCount = animationRoutes.length
+      const route = animationRoutes[routeIndex]
+
+      if (!route || routeCount === 0) {
+        setAnimation(idleAnimationState)
+        return
+      }
+
+      const elapsed = timestamp - routeStartedAt
+      const routeKey = getAnimationRouteKey(routeIndex, route)
+      const cameraTiming = cameraTimingsRef.current[routeKey] ?? defaultCameraTiming
+      const routeTotalMs = cameraTiming.arrowDelayMs + ROUTE_TRAVEL_MS
+      const cameraProgress = cameraTiming.cameraDurationMs === 0
+        ? 1
+        : clamp(elapsed / cameraTiming.cameraDurationMs)
+      const routeProgress = clamp(
+        (elapsed - cameraTiming.arrowDelayMs) / ROUTE_TRAVEL_MS
+      )
+
+      setAnimation({
+        isPlaying: true,
+        routeIndex,
+        cameraProgress,
+        routeProgress,
+        frameTimestamp: timestamp,
+      })
+
+      if (elapsed < routeTotalMs) {
+        scheduleRouteFrame(routeIndex, routeStartedAt, runId)
+        return
+      }
+
+      if (routeIndex < routeCount - 1) {
+        scheduleRouteFrame(routeIndex + 1, timestamp, runId)
+        return
+      }
+
+      animationRef.current = undefined
+      setAnimation({
+        isPlaying: false,
+        routeIndex,
+        cameraProgress: 1,
+        routeProgress: 1,
+        frameTimestamp: timestamp,
+      })
+    })
+  }, [])
+
+  const playRouteFromStart = useCallback((routeIndex: number, options?: { resetCameraTimings?: boolean }) => {
+    const animationRoutes = animationRoutesRef.current
     if (animationRoutes.length === 0) return
+
+    if (options?.resetCameraTimings) {
+      cameraTimingsRef.current = {}
+    }
 
     if (animationRef.current) {
       cancelAnimationFrame(animationRef.current)
+      animationRef.current = undefined
     }
 
-    cameraTimingsRef.current = {}
-    const routeCount = animationRoutes.length
-    const animateRoute = (routeIndex: number, routeStartedAt: number) => {
-      animationRef.current = requestAnimationFrame((timestamp) => {
-        const elapsed = timestamp - routeStartedAt
-        const route = animationRoutes[routeIndex]
-        const routeKey = getAnimationRouteKey(routeIndex, route)
-        const cameraTiming = cameraTimingsRef.current[routeKey] ?? defaultCameraTiming
-        const routeTotalMs = cameraTiming.arrowDelayMs + ROUTE_TRAVEL_MS
-        const cameraProgress = cameraTiming.cameraDurationMs === 0
-          ? 1
-          : clamp(elapsed / cameraTiming.cameraDurationMs)
-        const routeProgress = clamp(
-          (elapsed - cameraTiming.arrowDelayMs) / ROUTE_TRAVEL_MS
-        )
-
-        setAnimation({
-          isPlaying: true,
-          routeIndex,
-          cameraProgress,
-          routeProgress,
-          frameTimestamp: timestamp,
-        })
-
-        if (elapsed < routeTotalMs) {
-          animateRoute(routeIndex, routeStartedAt)
-          return
-        }
-
-        if (routeIndex < routeCount - 1) {
-          animateRoute(routeIndex + 1, timestamp)
-          return
-        }
-
-        setAnimation({
-          isPlaying: false,
-          routeIndex,
-          cameraProgress: 1,
-          routeProgress: 1,
-          frameTimestamp: timestamp,
-        })
-      })
-    }
+    const targetRouteIndex = clampRouteIndex(routeIndex, animationRoutes.length)
+    const targetRoute = animationRoutes[targetRouteIndex]
+    delete cameraTimingsRef.current[getAnimationRouteKey(targetRouteIndex, targetRoute)]
 
     const startedAt = performance.now()
+    const runId = animationRunIdRef.current + 1
+    animationRunIdRef.current = runId
     setAnimation({
       isPlaying: true,
-      routeIndex: 0,
+      routeIndex: targetRouteIndex,
       cameraProgress: 0,
       routeProgress: 0,
       frameTimestamp: startedAt,
     })
-    animateRoute(0, startedAt)
-  }
+    scheduleRouteFrame(targetRouteIndex, startedAt, runId)
+  }, [scheduleRouteFrame])
 
-  const stopAnimation = () => {
+  const startAnimation = useCallback(() => {
+    playRouteFromStart(0, { resetCameraTimings: true })
+  }, [playRouteFromStart])
+
+  const stopAnimation = useCallback(() => {
+    animationRunIdRef.current += 1
     if (animationRef.current) {
       cancelAnimationFrame(animationRef.current)
+      animationRef.current = undefined
     }
     setAnimation(prev => ({
       ...prev,
       isPlaying: false,
     }))
-  }
+  }, [])
+
+  const skipToRoute = useCallback((routeIndex: number) => {
+    if (!animationStateRef.current.isPlaying) return
+    if (routeIndex < 0 || routeIndex >= animationRoutesRef.current.length) return
+    playRouteFromStart(routeIndex)
+  }, [playRouteFromStart])
+
+  const skipRoute = useCallback((direction: -1 | 1) => {
+    const currentAnimation = animationStateRef.current
+    if (!currentAnimation.isPlaying) return
+    skipToRoute(currentAnimation.routeIndex + direction)
+  }, [skipToRoute])
 
   const handleCameraTimingChange = useCallback((routeKey: string, cameraTiming: RouteCameraTiming) => {
     cameraTimingsRef.current[routeKey] = cameraTiming
   }, [])
 
+  useEffect(() => {
+    if (!animation.isPlaying) return
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isKeyboardControlTarget(event.target)) return
+
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        skipRoute(-1)
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        skipRoute(1)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [animation.isPlaying, skipRoute])
+
   const displayRoutes = animation.isPlaying ? animationRoutes.slice(0, animation.routeIndex + 1) : routes
+  const canSkipBackward = animation.isPlaying && animation.routeIndex > 0
+  const canSkipForward = animation.isPlaying && animation.routeIndex < animationRoutes.length - 1
 
   if (loading) {
     return (
@@ -258,16 +332,48 @@ export function MapVisualization({ selectedYear, entries }: MapVisualizationProp
                   : `${routes.length} derived route segments ready`}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex w-full gap-2 sm:w-auto">
+            <Button
+              onClick={() => skipRoute(-1)}
+              disabled={!canSkipBackward}
+              variant="secondary"
+              size="lg"
+              className="min-h-12 min-w-14 flex-1 px-4 text-xl leading-none sm:flex-none"
+              aria-label="Previous route"
+              title="Previous route"
+            >
+              ←
+            </Button>
             {!animation.isPlaying ? (
-              <Button onClick={startAnimation} disabled={animationRoutes.length === 0}>
+              <Button
+                onClick={startAnimation}
+                disabled={animationRoutes.length === 0}
+                size="lg"
+                className="min-h-12 flex-[2] sm:flex-none"
+              >
                 Play
               </Button>
             ) : (
-              <Button onClick={stopAnimation} variant="secondary">
+              <Button
+                onClick={stopAnimation}
+                variant="secondary"
+                size="lg"
+                className="min-h-12 flex-[2] sm:flex-none"
+              >
                 Pause
               </Button>
             )}
+            <Button
+              onClick={() => skipRoute(1)}
+              disabled={!canSkipForward}
+              variant="secondary"
+              size="lg"
+              className="min-h-12 min-w-14 flex-1 px-4 text-xl leading-none sm:flex-none"
+              aria-label="Next route"
+              title="Next route"
+            >
+              →
+            </Button>
           </div>
         </div>
       </Card>
@@ -1022,9 +1128,22 @@ function interpolate(start: number, end: number, progress: number): number {
   return start + (end - start) * clamp(progress)
 }
 
+function clampRouteIndex(routeIndex: number, routeCount: number): number {
+  if (routeCount <= 0) return 0
+  if (!Number.isFinite(routeIndex)) return 0
+  return Math.min(routeCount - 1, Math.max(0, Math.floor(routeIndex)))
+}
+
 function clamp(value: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.min(1, Math.max(0, value))
+}
+
+function isKeyboardControlTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+
+  return ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName)
 }
 
 function getRouteColor(route: RouteSegment): string {
