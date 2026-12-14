@@ -6,7 +6,8 @@
 import { useState, useRef } from 'react'
 import { Modal, Button } from '../ui'
 import { useTravel } from '../../context/TravelContext'
-import { TravelEntry, MappingMetadata, YearMetadata } from '../../types/travel'
+import { TravelEntry, MappingMetadata, YearMetadata, SavedPlace } from '../../types/travel'
+import { seedPlacesFromPrepData } from '../../utils/places'
 
 interface ExportImportModalProps {
   isOpen: boolean
@@ -23,22 +24,25 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
   const handleExport = async () => {
     setIsExporting(true)
     try {
-      const { getAllMappingMetadata, getAllYearMetadata } = await import('../../db/schema')
-      const [mappingMetadata, yearMetadata] = await Promise.all([
+      const { getAllMappingMetadata, getAllYearMetadata, getAllPlaces } = await import('../../db/schema')
+      const [mappingMetadata, yearMetadata, places] = await Promise.all([
         getAllMappingMetadata(),
-        getAllYearMetadata()
+        getAllYearMetadata(),
+        getAllPlaces(),
       ])
 
       const exportData = {
-        version: '1.0',
+        version: '1.1',
         exportedAt: new Date().toISOString(),
         entries: entries,
         mappingMetadata,
         yearMetadata,
+        places,
         metadata: {
           totalEntries: entries.length,
           mappedEntries: mappingMetadata.length,
           yearMetadataCount: yearMetadata.length,
+          placeCount: places.length,
           app: 'BorderTrack',
         },
       }
@@ -89,6 +93,12 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
         ? importData.yearMetadata
         : []
 
+      const places: SavedPlace[] = Array.isArray(importData.places)
+        ? importData.places.filter((place: SavedPlace) => (
+          place.id && place.name && Array.isArray(place.coords) && place.coords.length === 2
+        ))
+        : []
+
       // Validate each entry
       const validEntries: TravelEntry[] = []
       for (const entry of importData.entries) {
@@ -118,29 +128,45 @@ export function ExportImportModal({ isOpen, onClose }: ExportImportModalProps) {
         return
       }
 
-      // Clear existing data and import new data
-      const { db } = await import('../../db/schema')
-      await db.entries.clear()
-      await db.mappingMetadata.clear()
-      await db.yearMetadata.clear()
-
-      for (const entry of validEntries) {
-        await db.entries.add(entry)
-      }
-
-      for (const metadata of mappingMetadata) {
-        if (metadata.entryId && metadata.travelMethod && metadata.coords) {
+      const validMetadata = mappingMetadata
+        .filter(metadata => metadata.entryId && metadata.travelMethod && metadata.coords)
+        .map(metadata => {
           const { confidence: _confidence, ...cleanMetadata } =
             metadata as MappingMetadata & { confidence?: unknown }
-          await db.mappingMetadata.put(cleanMetadata)
-        }
+          return cleanMetadata
+        })
+      const validYearMetadata = yearMetadata.filter(yearMeta => typeof yearMeta.year === 'number')
+
+      // Backups from before saved places (v1.0) get places seeded from their
+      // typed addresses, the same way the database upgrade does.
+      let placesToImport = places
+      let metadataToImport = validMetadata
+      let yearMetadataToImport = validYearMetadata
+      if (!Array.isArray(importData.places)) {
+        const seeded = seedPlacesFromPrepData({
+          entries: validEntries,
+          metadata: validMetadata,
+          yearMetadata: validYearMetadata,
+        })
+        const seededMetadata = new Map(seeded.metadata.map(item => [item.entryId, item]))
+        const seededYears = new Map(seeded.yearMetadata.map(item => [item.year, item]))
+        placesToImport = seeded.places
+        metadataToImport = validMetadata.map(item => seededMetadata.get(item.entryId) || item)
+        yearMetadataToImport = validYearMetadata.map(item => seededYears.get(item.year) || item)
       }
 
-      for (const yearMeta of yearMetadata) {
-        if (typeof yearMeta.year === 'number') {
-          await db.yearMetadata.put(yearMeta)
-        }
-      }
+      // Replace everything in one transaction so a failed import leaves the old data intact
+      const { db } = await import('../../db/schema')
+      await db.transaction('rw', [db.entries, db.mappingMetadata, db.yearMetadata, db.places], async () => {
+        await db.entries.clear()
+        await db.mappingMetadata.clear()
+        await db.yearMetadata.clear()
+        await db.places.clear()
+        await db.entries.bulkAdd(validEntries)
+        await db.mappingMetadata.bulkPut(metadataToImport)
+        await db.yearMetadata.bulkPut(yearMetadataToImport)
+        await db.places.bulkPut(placesToImport)
+      })
 
       await refreshEntries()
       alert(`Successfully imported ${validEntries.length} entries!`)
