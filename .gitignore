@@ -46,3 +46,9 @@ coverage/
 tmp/
 temp/
 node_modules
+
+# Personal data: BorderTrack backup exports contain travel history and addresses
+bordertrack-backup-*.json
+
+# Leftover copy of a corrupted local git directory
+.git-broken-*/
