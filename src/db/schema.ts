@@ -4,7 +4,13 @@
  */
 
 import Dexie, { Table } from "dexie";
-import { TravelEntry, MappingMetadata, LegacyTotals, YearMetadata } from "../types/travel";
+import { TravelEntry, MappingMetadata, LegacyTotals, YearMetadata, SavedPlace } from "../types/travel";
+import {
+  PlaceRewrite,
+  rewriteMetadataPlaceRefs,
+  rewriteYearPlaceRef,
+  seedPlacesFromPrepData,
+} from "../utils/places";
 
 /**
  * TravelDatabase extends Dexie to define our schema
@@ -15,6 +21,7 @@ export class TravelDatabase extends Dexie {
   mappingMetadata!: Table<MappingMetadata>;
   legacyTotals!: Table<LegacyTotals>;
   yearMetadata!: Table<YearMetadata>;
+  places!: Table<SavedPlace>;
 
   constructor() {
     super("BorderTrackDB");
@@ -78,6 +85,24 @@ export class TravelDatabase extends Dexie {
       await tx.table("mappingMetadata").toCollection().modify((metadata: MappingMetadata & { confidence?: unknown }) => {
         delete metadata.confidence;
       });
+    });
+
+    // Version 4: Saved places, seeded once from addresses already typed into map prep
+    this.version(4).stores({
+      entries: "id, timestamp, type",
+      mappingMetadata: "entryId, travelMethod, source",
+      legacyTotals: "id, [location.country+location.state], createdAt",
+      yearMetadata: "year, updatedAt",
+      places: "id, kind, name",
+    }).upgrade(async (tx) => {
+      const seeded = seedPlacesFromPrepData({
+        entries: await tx.table("entries").toArray(),
+        metadata: await tx.table("mappingMetadata").toArray(),
+        yearMetadata: await tx.table("yearMetadata").toArray(),
+      });
+      await tx.table("places").bulkPut(seeded.places);
+      await tx.table("mappingMetadata").bulkPut(seeded.metadata);
+      await tx.table("yearMetadata").bulkPut(seeded.yearMetadata);
     });
   }
 }
@@ -298,4 +323,68 @@ export async function getLegacyTotalsByLocation(country: string, state?: string)
  */
 export async function clearAllLegacyTotals(): Promise<void> {
   return db.legacyTotals.clear();
+}
+
+/**
+ * Saved Places Helpers
+ * Places are linked from trips; every write that changes a place also rewrites
+ * the copies held by linked trips, inside one transaction.
+ */
+
+export async function getAllPlaces(): Promise<SavedPlace[]> {
+  return db.places.toArray();
+}
+
+async function rewritePlaceLinks(rewrite: PlaceRewrite): Promise<number> {
+  const [metadata, years] = await Promise.all([
+    db.mappingMetadata.toArray(),
+    db.yearMetadata.toArray(),
+  ]);
+  const changedMetadata = metadata
+    .map(item => rewriteMetadataPlaceRefs(item, rewrite))
+    .filter((item): item is MappingMetadata => Boolean(item));
+  const changedYears = years
+    .map(year => rewriteYearPlaceRef(year, rewrite))
+    .filter((year): year is YearMetadata => Boolean(year));
+
+  await db.mappingMetadata.bulkPut(changedMetadata);
+  await db.yearMetadata.bulkPut(changedYears);
+  return changedMetadata.length + changedYears.length;
+}
+
+/**
+ * Create or update a place, copying its name and pin onto every linked trip.
+ * Returns the number of trip/year records updated.
+ */
+export async function savePlace(place: SavedPlace): Promise<number> {
+  const updated = { ...place, updatedAt: new Date().toISOString() };
+  return db.transaction("rw", db.places, db.mappingMetadata, db.yearMetadata, async () => {
+    await db.places.put(updated);
+    return rewritePlaceLinks(placeId => (placeId === updated.id ? updated : undefined));
+  });
+}
+
+/**
+ * Delete a place. Linked trips keep their coordinates but are unlinked.
+ */
+export async function deletePlace(placeId: string): Promise<void> {
+  await db.transaction("rw", db.places, db.mappingMetadata, db.yearMetadata, async () => {
+    await rewritePlaceLinks(id => (id === placeId ? null : undefined));
+    await db.places.delete(placeId);
+  });
+}
+
+/**
+ * Merge one place into another: trips linked to the source move to the target
+ * (taking the target's name and pin), then the source is deleted.
+ */
+export async function mergePlaces(sourceId: string, targetId: string): Promise<number> {
+  if (sourceId === targetId) return 0;
+  return db.transaction("rw", db.places, db.mappingMetadata, db.yearMetadata, async () => {
+    const target = await db.places.get(targetId);
+    if (!target) throw new Error(`Place not found: ${targetId}`);
+    const count = await rewritePlaceLinks(id => (id === sourceId ? target : undefined));
+    await db.places.delete(sourceId);
+    return count;
+  });
 }
