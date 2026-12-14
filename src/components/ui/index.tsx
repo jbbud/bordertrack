@@ -246,6 +246,11 @@ export function SearchableSelect({
     setSearchTerm('')
   }
 
+  // When the list opens, scroll the popup just enough to show it.
+  React.useEffect(() => {
+    if (isOpen) listRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [isOpen])
+
   const handleInputBlur = () => {
     // Delay closing to allow for option selection
     setTimeout(() => setIsOpen(false), 150)
@@ -320,10 +325,12 @@ export function SearchableSelect({
         </div>
       </div>
 
+      {/* The list sits in the normal flow (not floating) so a popup's scrolling
+          body can't clip it; the popup grows and scrolls instead. */}
       {isOpen && filteredOptions.length > 0 && (
         <div
           ref={listRef}
-          className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-lg max-h-60 overflow-y-auto"
+          className="w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-sm max-h-60 overflow-y-auto"
         >
           {filteredOptions.map((option, index) => (
             <div
@@ -341,7 +348,7 @@ export function SearchableSelect({
       )}
 
       {isOpen && filteredOptions.length === 0 && searchTerm && (
-        <div className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-lg p-3 text-gray-500 text-sm">
+        <div className="w-full mt-1 bg-white border border-gray-300 rounded-lg p-3 text-gray-500 text-sm">
           No options found
         </div>
       )}
