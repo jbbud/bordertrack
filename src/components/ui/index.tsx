@@ -246,10 +246,14 @@ export function SearchableSelect({
     setSearchTerm('')
   }
 
-  // When the list opens, scroll the popup just enough to show it.
+  // Keep the open list in view inside a scrolling popup. Typing re-filters
+  // it, and a shorter list lets the popup scroll back up, so this runs on
+  // every change, after layout.
   React.useEffect(() => {
-    if (isOpen) listRef.current?.scrollIntoView({ block: 'nearest' })
-  }, [isOpen])
+    if (!isOpen) return
+    const frame = requestAnimationFrame(() => listRef.current?.scrollIntoView({ block: 'nearest' }))
+    return () => cancelAnimationFrame(frame)
+  }, [isOpen, searchTerm, filteredOptions.length])
 
   const handleInputBlur = () => {
     // Delay closing to allow for option selection
@@ -330,7 +334,9 @@ export function SearchableSelect({
       {isOpen && filteredOptions.length > 0 && (
         <div
           ref={listRef}
-          className="w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-sm max-h-60 overflow-y-auto"
+          className="w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-sm overflow-y-auto"
+          // Short windows (or a phone keyboard): leave room for the input above it.
+          style={{ maxHeight: 'min(15rem, 35vh)' }}
         >
           {filteredOptions.map((option, index) => (
             <div
