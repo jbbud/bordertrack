@@ -3,8 +3,8 @@
  *
  * A multi-state drive is routed once, then cut where the route actually crosses
  * each logged state line, so every leg ends on the border at the time it was
- * logged. US state outlines come from us-atlas (US Census, public domain) and
- * are loaded only when needed.
+ * logged. Outlines (US states, and countries when a trip leaves the US) come
+ * from ./regions and are loaded only when needed.
  *
  * Crossings that can't be found on the route (outside the US, or the route
  * misses a logged state) are placed by logged time instead, assuming a steady
@@ -12,9 +12,8 @@
  */
 
 import * as turf from '@turf/turf'
-import type { Feature, MultiPolygon, Polygon } from 'geojson'
 import { Location } from '../types/travel'
-import { ABBREVIATIONS_TO_STATE } from './locations'
+import { RegionIndex, regionKeyForLocation, regionLabel } from './regions'
 
 type Coord = [number, number] // [latitude, longitude]
 
@@ -23,9 +22,6 @@ const MAX_POINT_SPACING_METERS = 500
 const BORDER_BISECTION_STEPS = 24
 const DEFAULT_DRIVE_SPEED_MPS = 80000 / 3600 // 80 km/h when the router gives no duration
 
-export interface RegionIndex {
-  regionAt: (coord: Coord) => string | undefined
-}
 
 export interface JourneyLegInput {
   toLocation: Location
@@ -36,59 +32,6 @@ export interface JourneySplit {
   legLines: Coord[][] // One polyline per leg, end to end
   crossings: { coord: Coord; method: 'BORDER' | 'TIME' }[] // One per leg except the last
   legWarnings: string[][]
-}
-
-// ============ Region lookup ============
-
-let usStateIndexPromise: Promise<RegionIndex> | undefined
-
-/** Lazily loads US state outlines (only the Visualize tab needs them). */
-export function loadUsStateIndex(): Promise<RegionIndex> {
-  usStateIndexPromise ??= (async () => {
-    const [{ feature }, atlas] = await Promise.all([
-      import('topojson-client'),
-      import('us-atlas/states-10m.json'),
-    ])
-    const topology = (atlas as { default?: unknown }).default ?? atlas
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const collection = feature(topology as any, (topology as any).objects.states) as unknown as {
-      features: Feature<Polygon | MultiPolygon, { name: string }>[]
-    }
-    return createRegionIndex(collection.features.map(state => ({ name: state.properties.name, shape: state })))
-  })()
-  return usStateIndexPromise
-}
-
-export function createRegionIndex(
-  regions: { name: string; shape: Feature<Polygon | MultiPolygon> }[]
-): RegionIndex {
-  const indexed = regions.map(region => ({ ...region, bbox: turf.bbox(region.shape) }))
-  let lastHit: (typeof indexed)[number] | undefined
-
-  const contains = (region: (typeof indexed)[number], lat: number, lng: number) => {
-    const [minLng, minLat, maxLng, maxLat] = region.bbox
-    if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) return false
-    return turf.booleanPointInPolygon([lng, lat], region.shape)
-  }
-
-  return {
-    regionAt: ([lat, lng]) => {
-      // Consecutive route points are almost always in the same state.
-      if (lastHit && contains(lastHit, lat, lng)) return lastHit.name
-      const hit = indexed.find(region => region !== lastHit && contains(region, lat, lng))
-      if (hit) lastHit = hit
-      return hit?.name
-    },
-  }
-}
-
-/** The us-atlas region name for a location, if it is a US state. */
-export function getUsStateRegionName(location: Location): string | undefined {
-  const country = location.country.trim().toLowerCase().replace(/\./g, '')
-  if (!['united states', 'united states of america', 'usa', 'us'].includes(country)) return undefined
-  const state = location.state?.trim()
-  if (!state) return undefined
-  return state.length === 2 ? ABBREVIATIONS_TO_STATE[state.toUpperCase()] : state
 }
 
 // ============ Geometry helpers ============
@@ -175,7 +118,9 @@ export function splitJourneyRoute(
   const positions: (number | undefined)[] = []
   let searchFrom = 0
   for (let crossing = 0; crossing < crossingCount; crossing += 1) {
-    const target = getUsStateRegionName(legs[crossing].toLocation)
+    const target = regions.hasRegion(regionKeyForLocation(legs[crossing].toLocation))
+      ? regionKeyForLocation(legs[crossing].toLocation)
+      : undefined
     let found: number | undefined
     if (target) {
       for (let index = Math.max(1, searchFrom); index < line.points.length; index += 1) {
@@ -219,11 +164,11 @@ export function splitJourneyRoute(
       estimate = firstAt + speed * elapsed(0)
     }
 
-    const target = getUsStateRegionName(legs[crossing].toLocation)
-    const place = target || [legs[crossing].toLocation.state, legs[crossing].toLocation.country].filter(Boolean).join(', ')
-    legWarnings[crossing].push(target
+    const key = regionKeyForLocation(legs[crossing].toLocation)
+    const place = key ? regionLabel(key) : [legs[crossing].toLocation.state, legs[crossing].toLocation.country].filter(Boolean).join(', ')
+    legWarnings[crossing].push(key && regions.hasRegion(key)
       ? `The route doesn't cross into ${place} where expected; the crossing is placed by logged time.`
-      : `Crossing into ${place} is placed by logged time (border data covers US states only).`)
+      : `Crossing into ${place} is placed by logged time (no border outline for it).`)
     return estimate
   })
 
@@ -275,7 +220,7 @@ export function findCrossingFraction(
   toLocation: Location,
   regions: RegionIndex
 ): number | undefined {
-  if (route.length < 2 || !getUsStateRegionName(toLocation)) return undefined
+  if (route.length < 2 || !regions.hasRegion(regionKeyForLocation(toLocation))) return undefined
   const leg = { toLocation, arrivedAt: new Date(0).toISOString() }
   const split = splitJourneyRoute(route, [leg, leg], regions)
   if (split.crossings[0]?.method !== 'BORDER') return undefined

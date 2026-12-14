@@ -50,6 +50,9 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
+        // The world border outlines (~3.6 MB, ~1 MB gzipped) must be cached for
+        // offline use: one-tap cross is most needed at borders with no signal.
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         runtimeCaching: [
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

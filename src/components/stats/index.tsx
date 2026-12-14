@@ -12,6 +12,9 @@ import { getLocationDisplayName } from '../../utils/locations'
 interface CurrentStateCardProps {
   locationName: string | null
   elapsedMinutes: number
+  onCrossHere: () => void
+  onChooseManually: () => void
+  isLocating: boolean
 }
 
 /**
@@ -20,6 +23,9 @@ interface CurrentStateCardProps {
 export function CurrentStateCard({
   locationName,
   elapsedMinutes,
+  onCrossHere,
+  onChooseManually,
+  isLocating,
 }: CurrentStateCardProps) {
   const [displayMinutes, setDisplayMinutes] = useState(elapsedMinutes)
 
@@ -41,6 +47,7 @@ export function CurrentStateCard({
     return (
       <Card className="bg-gradient-to-br from-blue-50 to-blue-100 border-2 border-blue-200">
         <p className="text-gray-600 text-center">No location data yet.</p>
+        <CrossHereButton onCrossHere={onCrossHere} onChooseManually={onChooseManually} isLocating={isLocating} />
       </Card>
     )
   }
@@ -56,7 +63,37 @@ export function CurrentStateCard({
           {formatTimer()}
         </p>
       </div>
+      <CrossHereButton onCrossHere={onCrossHere} onChooseManually={onChooseManually} isLocating={isLocating} />
     </Card>
+  )
+}
+
+/**
+ * The one-tap cross: big enough that a passenger needs no instructions.
+ * Logs the state from the phone's location; the link opens the full picker.
+ */
+function CrossHereButton({ onCrossHere, onChooseManually, isLocating }: Omit<CurrentStateCardProps, 'locationName' | 'elapsedMinutes'>) {
+  return (
+    <div className="mt-4 flex flex-col items-stretch gap-1">
+      <button
+        type="button"
+        onClick={onCrossHere}
+        disabled={isLocating}
+        aria-busy={isLocating}
+        className="min-h-24 rounded-2xl bg-blue-600 text-white flex items-center justify-center gap-3 shadow-md hover:bg-blue-700 active:bg-blue-800 disabled:opacity-80"
+      >
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={isLocating ? 'animate-pulse' : ''}>
+          <path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" />
+        </svg>
+        <span className="flex flex-col items-start">
+          <span className="text-[26px] font-extrabold leading-tight">{isLocating ? 'Finding you…' : 'Cross here'}</span>
+          <span className="text-[13px] text-white/90">Logs the state you’re in now</span>
+        </span>
+      </button>
+      <button type="button" onClick={onChooseManually} className="self-center min-h-11 px-3 text-sm font-semibold text-blue-700 hover:text-blue-900">
+        Choose a state or country instead
+      </button>
+    </div>
   )
 }
 

@@ -88,8 +88,13 @@ export function Modal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
-      <div className={`bg-white rounded-lg shadow-xl ${sizeStyles[size]} w-full mx-0 max-h-[calc(100vh-4rem)] flex flex-col overflow-hidden`}>
+    // Covers only the visible area (above an iPhone keyboard), so the popup,
+    // its focused field and its buttons all stay on screen while typing.
+    <div
+      className="fixed inset-x-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4"
+      style={{ top: 'var(--vv-top, 0px)', height: 'var(--vv-height, 100vh)' }}
+    >
+      <div className={`bg-white rounded-lg shadow-xl ${sizeStyles[size]} w-full mx-0 max-h-full flex flex-col overflow-hidden`}>
         <div className="border-b border-gray-200 px-6 py-4 shrink-0">
           <h2 className="text-xl font-bold text-gray-900">{title}</h2>
         </div>
@@ -246,6 +251,15 @@ export function SearchableSelect({
     setSearchTerm('')
   }
 
+  // Keep the open list in view inside a scrolling popup. Typing re-filters
+  // it, and a shorter list lets the popup scroll back up, so this runs on
+  // every change, after layout.
+  React.useEffect(() => {
+    if (!isOpen) return
+    const frame = requestAnimationFrame(() => listRef.current?.scrollIntoView({ block: 'nearest' }))
+    return () => cancelAnimationFrame(frame)
+  }, [isOpen, searchTerm, filteredOptions.length])
+
   const handleInputBlur = () => {
     // Delay closing to allow for option selection
     setTimeout(() => setIsOpen(false), 150)
@@ -320,10 +334,15 @@ export function SearchableSelect({
         </div>
       </div>
 
+      {/* The list sits in the normal flow (not floating) so a popup's scrolling
+          body can't clip it; the popup grows and scrolls instead. */}
       {isOpen && filteredOptions.length > 0 && (
         <div
           ref={listRef}
-          className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-lg max-h-60 overflow-y-auto"
+          className="w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-sm overflow-y-auto"
+          // Sized to the visible area (short windows, or above a phone keyboard)
+          // so the input above it stays in view.
+          style={{ maxHeight: 'min(15rem, calc(var(--vv-height, 100vh) * 0.3))' }}
         >
           {filteredOptions.map((option, index) => (
             <div
@@ -341,7 +360,7 @@ export function SearchableSelect({
       )}
 
       {isOpen && filteredOptions.length === 0 && searchTerm && (
-        <div className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-lg shadow-lg p-3 text-gray-500 text-sm">
+        <div className="w-full mt-1 bg-white border border-gray-300 rounded-lg p-3 text-gray-500 text-sm">
           No options found
         </div>
       )}
