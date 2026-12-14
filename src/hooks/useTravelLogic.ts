@@ -7,6 +7,7 @@ import { useMemo } from 'react'
 import { TravelEntry, Location, LocationStats } from '../types/travel'
 import { calculateDurationMinutes, getElapsedMinutes } from '../utils/timeCalc'
 import { getLocationDisplayName } from '../utils/locations'
+import { getMappableTravelEntries } from '../utils/routeSegments'
 
 interface UseTravelLogicResult {
   currentLocation: Location | null
@@ -73,15 +74,15 @@ export function useTravelLogic(entries: TravelEntry[]): UseTravelLogicResult {
   const locationStats = useMemo(() => {
     const statsMap = new Map<string, LocationStats>()
 
-    // Iterate through entries and calculate durations between consecutive crossings
-    for (let i = 0; i < entries.length - 1; i++) {
-      const currentEntry = entries[i]
-      const nextEntry = entries[i + 1]
+    // Duration adjustments add time to a location without moving the user, so they
+    // must not split the stay timeline. Measure stays between location entries only;
+    // adjustment amounts are added separately below.
+    const timeline = getMappableTravelEntries(entries)
 
-      // Skip duration adjustment entries in consecutive calculation
-      if (currentEntry.type === 'ManualAdjustment' && currentEntry.notes?.includes('Duration adjustment')) {
-        continue
-      }
+    // Iterate through location entries and calculate durations between consecutive crossings
+    for (let i = 0; i < timeline.length - 1; i++) {
+      const currentEntry = timeline[i]
+      const nextEntry = timeline[i + 1]
 
       // Duration spent in current location (until next crossing)
       const durationMinutes = calculateDurationMinutes(
@@ -105,31 +106,21 @@ export function useTravelLogic(entries: TravelEntry[]): UseTravelLogicResult {
     }
 
     // Add current location (time accumulated since last entry until now)
-    if (entries.length > 0) {
-      // Find the last non-duration-adjustment entry
-      let lastEntry = null
-      for (let i = entries.length - 1; i >= 0; i--) {
-        if (!(entries[i].type === 'ManualAdjustment' && entries[i].notes?.includes('Duration adjustment'))) {
-          lastEntry = entries[i]
-          break
-        }
-      }
+    const lastEntry = timeline[timeline.length - 1]
+    if (lastEntry) {
+      const locationKey = getLocationDisplayName(lastEntry.location)
+      const currentDuration = getElapsedMinutes(lastEntry.timestamp)
 
-      if (lastEntry) {
-        const locationKey = getLocationDisplayName(lastEntry.location)
-        const currentDuration = getElapsedMinutes(lastEntry.timestamp)
-
-        if (statsMap.has(locationKey)) {
-          const stat = statsMap.get(locationKey)!
-          stat.totalMinutes += currentDuration
-          stat.count += 1
-        } else {
-          statsMap.set(locationKey, {
-            location: lastEntry.location,
-            totalMinutes: currentDuration,
-            count: 1,
-          })
-        }
+      if (statsMap.has(locationKey)) {
+        const stat = statsMap.get(locationKey)!
+        stat.totalMinutes += currentDuration
+        stat.count += 1
+      } else {
+        statsMap.set(locationKey, {
+          location: lastEntry.location,
+          totalMinutes: currentDuration,
+          count: 1,
+        })
       }
     }
     for (const entry of entries) {
