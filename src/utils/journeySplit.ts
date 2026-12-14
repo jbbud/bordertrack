@@ -25,6 +25,11 @@ const DEFAULT_DRIVE_SPEED_MPS = 80000 / 3600 // 80 km/h when the router gives no
 
 export interface RegionIndex {
   regionAt: (coord: Coord) => string | undefined
+  /**
+   * Regions other than the one containing `coord`, closest first, whose
+   * boundary is within `radiusMeters`. Distances are to the region's edge.
+   */
+  regionsNear: (coord: Coord, radiusMeters: number) => { name: string; distanceMeters: number }[]
 }
 
 export interface JourneyLegInput {
@@ -71,15 +76,61 @@ export function createRegionIndex(
     return turf.booleanPointInPolygon([lng, lat], region.shape)
   }
 
+  const regionAt = ([lat, lng]: Coord) => {
+    // Consecutive route points are almost always in the same state.
+    if (lastHit && contains(lastHit, lat, lng)) return lastHit.name
+    const hit = indexed.find(region => region !== lastHit && contains(region, lat, lng))
+    if (hit) lastHit = hit
+    return hit?.name
+  }
+
   return {
-    regionAt: ([lat, lng]) => {
-      // Consecutive route points are almost always in the same state.
-      if (lastHit && contains(lastHit, lat, lng)) return lastHit.name
-      const hit = indexed.find(region => region !== lastHit && contains(region, lat, lng))
-      if (hit) lastHit = hit
-      return hit?.name
+    regionAt,
+    regionsNear: ([lat, lng], radiusMeters) => {
+      const inside = regionAt([lat, lng])
+      // Degrees of padding that cover the radius at this latitude (bbox prefilter).
+      const padLat = radiusMeters / 111320
+      const padLng = radiusMeters / (111320 * Math.max(0.01, Math.cos(lat * Math.PI / 180)))
+      return indexed
+        .filter(region => {
+          if (region.name === inside) return false
+          const [minLng, minLat, maxLng, maxLat] = region.bbox
+          return lng >= minLng - padLng && lng <= maxLng + padLng && lat >= minLat - padLat && lat <= maxLat + padLat
+        })
+        .map(region => ({ name: region.name, distanceMeters: distanceToShapeEdge([lat, lng], region.shape) }))
+        .filter(region => region.distanceMeters <= radiusMeters)
+        .sort((a, b) => a.distanceMeters - b.distanceMeters)
     },
   }
+}
+
+/**
+ * Shortest distance from a point to a polygon's boundary, in meters. Uses a
+ * flat projection centred on the point: accurate to well under 1% at the
+ * few-mile scale this is used for.
+ */
+function distanceToShapeEdge([lat, lng]: Coord, shape: Feature<Polygon | MultiPolygon>): number {
+  const metersPerDegLat = 111320
+  const metersPerDegLng = 111320 * Math.cos(lat * Math.PI / 180)
+  const polygons = shape.geometry.type === 'Polygon' ? [shape.geometry.coordinates] : shape.geometry.coordinates
+  let best = Infinity
+  for (const polygon of polygons) {
+    for (const ring of polygon) {
+      for (let i = 1; i < ring.length; i += 1) {
+        const ax = (ring[i - 1][0] - lng) * metersPerDegLng
+        const ay = (ring[i - 1][1] - lat) * metersPerDegLat
+        const bx = (ring[i][0] - lng) * metersPerDegLng
+        const by = (ring[i][1] - lat) * metersPerDegLat
+        const dx = bx - ax
+        const dy = by - ay
+        const lengthSquared = dx * dx + dy * dy
+        const t = lengthSquared > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSquared)) : 0
+        const distance = Math.hypot(ax + t * dx, ay + t * dy)
+        if (distance < best) best = distance
+      }
+    }
+  }
+  return best
 }
 
 /** The us-atlas region name for a location, if it is a US state. */

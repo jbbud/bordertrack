@@ -16,7 +16,7 @@ interface TravelContextType {
   lastRefresh: number
 
   // Mutations
-  addBorderCross: (location: Location) => Promise<void>
+  addBorderCross: (location: Location) => Promise<TravelEntry>
   addManualAdjustment: (timestamp: string, location: Location, notes?: string) => Promise<void>
   editEntry: (id: string, location: Location, timestamp?: string) => Promise<void>
   deleteEntryById: (id: string) => Promise<void>
@@ -82,6 +82,7 @@ export function TravelProvider({ children }: TravelProviderProps) {
         await addEntry(newEntry)
         setEntries((prev) => [...prev, newEntry])
         setLastRefresh(Date.now())
+        return newEntry
       } catch (error) {
         console.error('Failed to add border crossing:', error)
         throw error

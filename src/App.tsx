@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { TravelProvider, useTravel } from './context/TravelContext'
 import { useTravelLogic } from './hooks/useTravelLogic'
 import { Button, OfflineIndicator, PWAInstallPrompt } from './components/ui'
@@ -11,6 +11,8 @@ import { LogView } from './components/log'
 import { MapPrepView } from './components/map/MapPrepView'
 import { MapGenerationView } from './components/map/MapGenerationView'
 import { getLocationDisplayName } from './utils/locations'
+import { useAutoCross } from './components/cross/useAutoCross'
+import { CrossSheet, UndoBanner } from './components/cross/CrossFeedback'
 
 type TabType = 'stats' | 'map-prep' | 'map-generation'
 
@@ -34,6 +36,28 @@ function AppContent() {
       setShowInitialSetup(true)
     }
   }, [isLoading, hasExistingData])
+
+  const autoCross = useAutoCross(currentLocation)
+
+  // ?action=cross (e.g. from a home-screen shortcut): cross once, then drop the
+  // parameter so a reload doesn't log again.
+  const handledLaunchActionRef = useRef(false)
+  useEffect(() => {
+    if (isLoading || handledLaunchActionRef.current) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('action') !== 'cross') return
+    handledLaunchActionRef.current = true
+    params.delete('action')
+    const query = params.toString()
+    window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`)
+    setActiveTab('stats')
+    void autoCross.crossHere()
+  }, [isLoading, autoCross])
+
+  const openManualCross = () => {
+    autoCross.closeSheet()
+    setShowBorderCrossModal(true)
+  }
 
   const currentLocationName = currentLocation
     ? getLocationDisplayName(currentLocation)
@@ -65,15 +89,6 @@ function AppContent() {
             >
               💾 Backup
             </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => setShowBorderCrossModal(true)}
-              disabled={isLoading}
-              className="text-xs px-3 py-1 flex-1"
-            >
-              🚩 Cross
-            </Button>
           </div>
         </div>
       </div>
@@ -92,6 +107,9 @@ function AppContent() {
                 <CurrentStateCard
                   locationName={currentLocationName}
                   elapsedMinutes={currentLocationDurationMinutes}
+                  onCrossHere={() => void autoCross.crossHere()}
+                  onChooseManually={openManualCross}
+                  isLocating={autoCross.isLocating}
                 />
 
                 {/* Stats */}
@@ -172,6 +190,24 @@ function AppContent() {
           // Optional: Show a success toast or update
         }}
       />
+
+      {autoCross.sheet && (
+        <CrossSheet
+          sheet={autoCross.sheet}
+          onChoose={state => void autoCross.choose(state)}
+          onRetry={() => void autoCross.crossHere()}
+          onManual={openManualCross}
+          onClose={autoCross.closeSheet}
+        />
+      )}
+
+      {autoCross.logged && !autoCross.sheet && (
+        <UndoBanner
+          logged={autoCross.logged}
+          onUndo={autoCross.undo}
+          onDismiss={autoCross.dismissLogged}
+        />
+      )}
 
       <LogHistoryModal
         isOpen={showLogHistoryModal}
