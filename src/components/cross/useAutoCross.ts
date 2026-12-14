@@ -6,8 +6,8 @@
 import { useCallback, useRef, useState } from 'react'
 import { Location, TravelEntry } from '../../types/travel'
 import { useTravel } from '../../context/TravelContext'
-import { loadUsStateIndex } from '../../utils/journeySplit'
-import { CrossDecision, decideCross, formatMiles } from '../../utils/autoCross'
+import { loadWorldRegionIndex } from '../../utils/regions'
+import { CrossDecision, CrossTarget, decideCross, formatMiles } from '../../utils/autoCross'
 
 const LOCATION_TIMEOUT_MS = 15000
 
@@ -27,8 +27,8 @@ export function useAutoCross(currentLocation: Location | null) {
   const [logged, setLogged] = useState<LoggedCrossing | null>(null)
   const busyRef = useRef(false)
 
-  const logState = useCallback(async (state: string, detail: string) => {
-    const entry = await addBorderCross({ country: 'United States', state })
+  const logPlace = useCallback(async (place: CrossTarget, detail: string) => {
+    const entry = await addBorderCross(place.location)
     setSheet(null)
     setLogged({ entry, detail })
   }, [addBorderCross])
@@ -42,14 +42,16 @@ export function useAutoCross(currentLocation: Location | null) {
     // from covering the choices on a sheet).
     setLogged(null)
     try {
-      const [position, regions] = await Promise.all([getPosition(), loadUsStateIndex()])
+      // US states plus world countries: needed even inside the US near Canada
+      // or Mexico. Cached after the first load (and by the offline cache).
+      const [position, regions] = await Promise.all([getPosition(), loadWorldRegionIndex()])
       const decision = decideCross(position, currentLocation, regions)
       if (decision.kind === 'cross') {
-        await logState(
-          decision.state,
+        await logPlace(
+          decision.target,
           decision.via === 'entered'
             ? 'From your location'
-            : `From your location, ${formatMiles(decision.distanceMeters ?? 0)} before the ${decision.state} line`
+            : `From your location, ${formatMiles(decision.target.distanceMeters ?? 0)} before the ${decision.target.label} border`
         )
       } else {
         setSheet(decision)
@@ -60,9 +62,9 @@ export function useAutoCross(currentLocation: Location | null) {
       busyRef.current = false
       setIsLocating(false)
     }
-  }, [currentLocation, logState])
+  }, [currentLocation, logPlace])
 
-  const choose = useCallback((state: string) => logState(state, 'Chosen from the nearby state lines'), [logState])
+  const choose = useCallback((place: CrossTarget) => logPlace(place, 'Chosen from the nearby borders'), [logPlace])
 
   const undo = useCallback(async () => {
     if (!logged) return

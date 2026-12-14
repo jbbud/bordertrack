@@ -13,7 +13,8 @@ import {
   getYearMetadata,
 } from '../../db/schema'
 import { buildRouteSegments } from '../../utils/routeSegments'
-import { findCrossingFraction, getUsStateRegionName, loadUsStateIndex, splitJourneyRoute } from '../../utils/journeySplit'
+import { findCrossingFraction, splitJourneyRoute } from '../../utils/journeySplit'
+import { loadRegionIndexFor, RegionIndex, regionKeyForLocation } from '../../utils/regions'
 import { buildTimeline, formatClock, formatStayDuration, getDisplayTimeZone, TimelineRoute } from '../../utils/timeline'
 import { formatTimestampForDisplay } from '../../utils/timeCalc'
 import { buildRoutePath, distanceMeters, positionAtProgress, RoutePath, traveledCoords } from '../../utils/routePath'
@@ -616,9 +617,11 @@ async function generateJourneyGeometries(
   }
   if (trips.size === 0) return result
 
-  let regions: Awaited<ReturnType<typeof loadUsStateIndex>>
+  // US-only trips need just the state outlines; any trip touching another
+  // country loads the world outlines too.
+  let regions: RegionIndex
   try {
-    regions = await loadUsStateIndex()
+    regions = await loadRegionIndexFor(Array.from(trips.values()).flat().flatMap(routePlaces))
   } catch (error) {
     console.error('Could not load state borders; road trips will not be split:', error)
     return result
@@ -635,8 +638,8 @@ async function generateJourneyGeometries(
     for (const leg of legs) {
       const stop = leg.journey!.stop
       if (!stop) continue
-      const expected = getUsStateRegionName(leg.toLocation)
-      if (!expected || regions.regionAt(stop) === expected) {
+      const expected = regionKeyForLocation(leg.toLocation)
+      if (!expected || !regions.hasRegion(expected) || regions.regionAt(stop) === expected) {
         stops.push(stop)
       } else {
         stopWarnings.set(leg.id, `The stop pinned for ${leg.toLabel} is not in ${leg.toLabel}, so the trip is not routed through it.`)
@@ -680,6 +683,11 @@ async function generateJourneyGeometries(
   return result
 }
 
+/** Real places a route touches (not the "Starting location" placeholder for the year start). */
+function routePlaces(route: RouteSegment) {
+  return route.startsFromYearStart ? [route.toLocation] : [route.fromLocation, route.toLocation]
+}
+
 /**
  * For drives not split as road trips (and a road trip's last leg), the logged
  * timestamp is the moment the border was crossed, somewhere along the route.
@@ -694,12 +702,12 @@ async function addCrossingFractions(routes: RenderedRouteSegment[]): Promise<voi
   if (needsCrossing.length === 0) return
 
   try {
-    const regions = await loadUsStateIndex()
+    const regions = await loadRegionIndexFor(needsCrossing.flatMap(routePlaces))
     for (const route of needsCrossing) {
       route.crossingFraction = findCrossingFraction(route.path.coords, route.toLocation, regions)
     }
   } catch (error) {
-    console.warn('Could not load state borders for timing; assuming mid-route crossings:', error)
+    console.warn('Could not load border outlines for timing; assuming mid-route crossings:', error)
   }
 }
 

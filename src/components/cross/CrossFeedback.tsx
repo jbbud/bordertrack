@@ -4,14 +4,15 @@
  */
 
 import { useEffect, useState } from 'react'
-import { formatMiles } from '../../utils/autoCross'
+import { CrossTarget, formatMiles } from '../../utils/autoCross'
+import { isUnitedStates } from '../../utils/regions'
 import { AutoCrossSheet, LoggedCrossing } from './useAutoCross'
 
 const UNDO_VISIBLE_MS = 12000
 
 interface CrossSheetProps {
   sheet: AutoCrossSheet
-  onChoose: (state: string) => void
+  onChoose: (place: CrossTarget) => void
   onRetry: () => void
   onManual: () => void
   onClose: () => void
@@ -25,23 +26,24 @@ export function CrossSheet({ sheet, onChoose, onRetry, onManual, onClose }: Cros
   let actions: React.ReactNode
 
   if (sheet.kind === 'choose') {
-    title = 'Which state are you entering?'
-    body = <p className="text-gray-600">You’re within a mile of {sheet.options.length} state lines.</p>
+    const allStates = sheet.options.every(option => isUnitedStates(option.location))
+    title = allStates ? 'Which state are you entering?' : 'Which state or country are you entering?'
+    body = <p className="text-gray-600">You’re within a mile of {sheet.options.length} borders.</p>
     actions = (
       <>
         <div className="flex flex-col gap-2.5">
           {sheet.options.map((option, index) => (
             <button
-              key={option.state}
+              key={option.label}
               type="button"
-              onClick={() => onChoose(option.state)}
+              onClick={() => onChoose(option)}
               className={`min-h-[72px] rounded-2xl px-5 flex items-center justify-between ${
                 index === 0
                   ? 'bg-blue-600 text-white hover:bg-blue-700'
                   : 'bg-blue-50 border-2 border-blue-200 text-blue-900 hover:bg-blue-100'
               }`}
             >
-              <span className="text-[22px] font-extrabold">{option.state}</span>
+              <span className="text-[22px] font-extrabold text-left">{option.label}</span>
               <span className={`text-[15px] font-semibold ${index === 0 ? 'text-white/90' : 'text-blue-700'}`}>
                 {formatMiles(option.distanceMeters)}{index === 0 ? ' · closest' : ''}
               </span>
@@ -55,13 +57,13 @@ export function CrossSheet({ sheet, onChoose, onRetry, onManual, onClose }: Cros
       </>
     )
   } else if (sheet.kind === 'not-near-border') {
-    title = `You’re still in ${sheet.state}`
+    title = `You’re still in ${sheet.label}`
     body = (
       <p className="text-gray-600">
         {sheet.nearest
-          ? `The nearest state line is ${sheet.nearest.state}, ${formatMiles(sheet.nearest.distanceMeters)} away. `
-          : 'No state line is nearby. '}
-        Nothing was logged. Tap Cross here within a mile of the line, or pick the state yourself.
+          ? `The nearest border is ${sheet.nearest.label}, ${formatMiles(sheet.nearest.distanceMeters)} away. `
+          : 'No border is nearby. '}
+        Nothing was logged. Tap Cross here within a mile of the border, or pick the place yourself.
       </p>
     )
     actions = <ManualAndClose onManual={onManual} onClose={onClose} />
@@ -70,7 +72,7 @@ export function CrossSheet({ sheet, onChoose, onRetry, onManual, onClose }: Cros
     body = (
       <p className="text-gray-600">
         Your phone only knows where you are to within {formatMiles(sheet.accuracyMeters)}. It needs about half a mile
-        to pick the right state. Nothing was logged.
+        to tell which side of a border you’re on. Nothing was logged.
       </p>
     )
     actions = (
@@ -84,9 +86,9 @@ export function CrossSheet({ sheet, onChoose, onRetry, onManual, onClose }: Cros
         </div>
       </>
     )
-  } else if (sheet.kind === 'outside-us') {
-    title = 'Outside the US states'
-    body = <p className="text-gray-600">Automatic crossing only knows US state lines so far. Nothing was logged.</p>
+  } else if (sheet.kind === 'unknown-place') {
+    title = 'Can’t tell where this is'
+    body = <p className="text-gray-600">Your location isn’t inside any state or country outline (at sea, or right on a coastline). Nothing was logged.</p>
     actions = <ManualAndClose onManual={onManual} onClose={onClose} />
   } else {
     title = 'Couldn’t find your location'

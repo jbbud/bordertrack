@@ -1,22 +1,22 @@
 /**
- * One-tap "Cross here": decide which state the user is crossing into from
- * the phone's location.
+ * One-tap "Cross here": decide which state or country the user is crossing
+ * into from the phone's location.
  *
- * - The phone is in a different state than the one last logged: cross there.
- * - It's in the same state: the user is about to cross. Exactly one other
- *   state within a mile: cross into it. Two or more: ask which (always).
- *   None: nothing is logged.
- * - The location is too vague to tell states apart: nothing is logged.
+ * - The phone is somewhere other than the place last logged: cross there.
+ * - It's in the same place: the user is about to cross. Exactly one other
+ *   state/country within a mile: cross into it. Two or more: ask which
+ *   (always). None: nothing is logged.
+ * - The location is too vague to tell places apart: nothing is logged.
  *
- * US states only; outside them the user picks manually.
+ * Works with US states and world countries (see ./regions).
  */
 
 import { Location } from '../types/travel'
-import { getUsStateRegionName, RegionIndex } from './journeySplit'
+import { locationForRegionKey, RegionIndex, regionKeyForLocation, regionLabel } from './regions'
 
 export const NEAR_BORDER_METERS = 1609 // 1 mile
 export const MAX_ACCURACY_METERS = 800 // ~half a mile
-/** How far to look when telling the user how far the nearest state line is. */
+/** How far to look when telling the user how far the nearest border is. */
 const NEAREST_LINE_SEARCH_METERS = 250000
 
 export interface PhonePosition {
@@ -25,12 +25,22 @@ export interface PhonePosition {
   accuracyMeters: number
 }
 
+export interface CrossTarget {
+  location: Location
+  label: string // "Illinois", "Canada"
+  distanceMeters?: number
+}
+
 export type CrossDecision =
-  | { kind: 'cross'; state: string; via: 'entered' | 'near-border'; distanceMeters?: number }
-  | { kind: 'choose'; options: { state: string; distanceMeters: number }[] }
-  | { kind: 'not-near-border'; state: string; nearest?: { state: string; distanceMeters: number } }
+  | { kind: 'cross'; target: CrossTarget; via: 'entered' | 'near-border' }
+  | { kind: 'choose'; options: Required<CrossTarget>[] }
+  | { kind: 'not-near-border'; label: string; nearest?: Required<CrossTarget> }
   | { kind: 'weak-signal'; accuracyMeters: number }
-  | { kind: 'outside-us' }
+  | { kind: 'unknown-place' }
+
+function target(key: string, distanceMeters: number): Required<CrossTarget> {
+  return { location: locationForRegionKey(key), label: regionLabel(key), distanceMeters }
+}
 
 export function decideCross(
   position: PhonePosition,
@@ -42,27 +52,27 @@ export function decideCross(
   }
 
   const coord: [number, number] = [position.lat, position.lng]
-  const state = regions.regionAt(coord)
-  if (!state) return { kind: 'outside-us' }
+  const here = regions.regionAt(coord)
+  if (!here) return { kind: 'unknown-place' } // at sea, or a gap between outlines
 
-  const loggedState = currentLocation ? getUsStateRegionName(currentLocation) : undefined
-  if (state !== loggedState) {
-    return { kind: 'cross', state, via: 'entered' }
+  const loggedKey = currentLocation ? regionKeyForLocation(currentLocation) : undefined
+  if (here !== loggedKey) {
+    return { kind: 'cross', target: { location: locationForRegionKey(here), label: regionLabel(here) }, via: 'entered' }
   }
 
   const nearby = regions.regionsNear(coord, NEAR_BORDER_METERS)
   if (nearby.length === 1) {
-    return { kind: 'cross', state: nearby[0].name, via: 'near-border', distanceMeters: nearby[0].distanceMeters }
+    return { kind: 'cross', target: target(nearby[0].key, nearby[0].distanceMeters), via: 'near-border' }
   }
   if (nearby.length > 1) {
-    return { kind: 'choose', options: nearby.map(option => ({ state: option.name, distanceMeters: option.distanceMeters })) }
+    return { kind: 'choose', options: nearby.map(option => target(option.key, option.distanceMeters)) }
   }
 
   const nearest = regions.regionsNear(coord, NEAREST_LINE_SEARCH_METERS)[0]
   return {
     kind: 'not-near-border',
-    state,
-    nearest: nearest ? { state: nearest.name, distanceMeters: nearest.distanceMeters } : undefined,
+    label: regionLabel(here),
+    nearest: nearest ? target(nearest.key, nearest.distanceMeters) : undefined,
   }
 }
 
